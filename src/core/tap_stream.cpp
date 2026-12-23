@@ -76,6 +76,7 @@ void TapStreamer::reconfigure(int32_t hidden_dim, int32_t num_taps) {
   packet_bytes_ = sizeof(TapHeaderV1) +
                   static_cast<std::size_t>(num_taps_) * static_cast<std::size_t>(hidden_dim_) * 2ULL;
   if (cudaHostAlloc(&host_packet_, packet_bytes_, cudaHostAllocDefault) != cudaSuccess) {
+    cudaGetLastError();
     host_packet_ = nullptr;
     return;
   }
@@ -157,13 +158,101 @@ std::size_t TapStreamer::replay_last_flight(const std::string& expected_model) {
   return sent;
 }
 
+uint64_t TapStreamer::add_listener(PacketListener cb) {
+  DemandCallback notify_cb;
+  uint64_t id = 0;
+  {
+    std::lock_guard<std::mutex> lk(listener_mu_);
+    const bool was_empty = listeners_.empty();
+    id = next_listener_id_++;
+    listeners_.emplace(id, std::move(cb));
+    if (was_empty && demand_cb_) notify_cb = demand_cb_;
+  }
+  if (notify_cb) {
+    try {
+      notify_cb(true);
+    } catch (...) {
+    }
+  }
+  return id;
+}
+
+void TapStreamer::remove_listener(uint64_t id) {
+  DemandCallback notify_cb;
+  {
+    std::lock_guard<std::mutex> lk(listener_mu_);
+    const bool had_any = !listeners_.empty();
+    listeners_.erase(id);
+    if (had_any && listeners_.empty() && demand_cb_) notify_cb = demand_cb_;
+  }
+  if (notify_cb) {
+    try {
+      notify_cb(false);
+    } catch (...) {
+    }
+  }
+}
+
+std::size_t TapStreamer::listener_count() const {
+  std::lock_guard<std::mutex> lk(listener_mu_);
+  return listeners_.size();
+}
+
+void TapStreamer::set_demand_callback(DemandCallback cb) {
+  DemandCallback init_cb;
+  bool needed = false;
+  {
+    std::lock_guard<std::mutex> lk(listener_mu_);
+    demand_cb_ = std::move(cb);
+    if (demand_cb_) {
+      init_cb = demand_cb_;
+      needed = !listeners_.empty();
+    }
+  }
+  if (init_cb && needed) {
+    try {
+      init_cb(true);
+    } catch (...) {
+    }
+  }
+}
+
+void TapStreamer::emit_raw_packet(std::span<const uint8_t> pkt) noexcept {
+  if (suppressed_ || pkt.size() < 4) return;
+  uint32_t magic = 0;
+  std::memcpy(&magic, pkt.data(), 4);
+  if (magic == 0x50415449u && pkt.size() >= sizeof(TapHeaderV1)) {
+    TapHeaderV1 hdr{};
+    std::memcpy(&hdr, pkt.data(), sizeof(hdr));
+    record_packet(hdr, pkt.data(), pkt.size());
+  }
+  send_bytes(pkt.data(), pkt.size());
+}
+
 void TapStreamer::send_bytes(const void* buf, std::size_t len) noexcept {
-  if (fd_ < 0 || path_.empty() || suppressed_) return;
-  sockaddr_un addr{};
-  addr.sun_family = AF_UNIX;
-  if (path_.size() >= sizeof(addr.sun_path)) return;
-  std::memcpy(addr.sun_path, path_.data(), path_.size() + 1);
-  (void)::sendto(fd_, buf, len, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  if (!buf || len == 0 || suppressed_) return;
+  if (fd_ >= 0 && !path_.empty() && path_.size() < sizeof(sockaddr_un::sun_path)) {
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path_.data(), path_.size() + 1);
+    (void)::sendto(fd_, buf, len, MSG_DONTWAIT, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  }
+  std::vector<PacketListener> snapshot;
+  {
+    std::lock_guard<std::mutex> lk(listener_mu_);
+    if (listeners_.empty()) return;
+    snapshot.reserve(listeners_.size());
+    for (const auto& [_, fn] : listeners_) {
+      if (fn) snapshot.push_back(fn);
+    }
+  }
+  const auto* bytes = static_cast<const uint8_t*>(buf);
+  for (const auto& fn : snapshot) {
+    try {
+      fn(bytes, len);
+    } catch (...) {
+    }
+  }
 }
 
 void TapStreamer::emit_device_bf16(const void* taps_dev, cudaStream_t producer_stream, TapPhase phase,

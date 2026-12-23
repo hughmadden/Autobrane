@@ -1,4 +1,9 @@
-QT += core gui qml quick quickcontrols2 network dbus svg testlib
+QT += core gui qml quick quickcontrols2 network svg testlib
+macx {
+    QT += widgets
+} else {
+    QT += dbus
+}
 CONFIG += c++20 testcase
 TARGET = autobrane_studio_tests
 TEMPLATE = app

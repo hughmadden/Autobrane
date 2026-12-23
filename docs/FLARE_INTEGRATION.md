@@ -1,0 +1,108 @@
+# Flare Backend & Remote macOS Studio Integration
+
+Autobrane supports delegating inference, calibrated zero-token decisions, hot-loaded PEFT LoRA overlays, mechanistic interpretability probes, and live `ITAP`/`ITOK` activation taps to a remote or co-located **Flare** inference server (`flare_deepseek_v4` / `flare` backend family).
+
+This enables a **0 B local VRAM** `autobrane-serve` sidecar deployment (even on CPU-only hosts) paired with either a local Linux desktop or a native **macOS Autobrane Studio** client streaming live taps over HTTP.
+
+---
+
+## 1. Lean Flare-Only Build (`autobrane-serve`)
+
+When `autobrane-serve` is co-located with Flare and does not host local single-GPU checkpoints, disable local model engines for a fast, minimal build:
+
+```bash
+cmake -S . -B build-flare -G Ninja \
+  -DENABLE_FLARE=ON \
+  -DENABLE_MUSE=OFF \
+  -DENABLE_NEMOCHONK=OFF \
+  -DENABLE_QWEN4=OFF \
+  -DENABLE_DEEPSEEK=OFF \
+  -DENABLE_INKLING=OFF \
+  -DENABLE_BRAID=OFF \
+  -DENABLE_CASCADE=OFF \
+  -DENABLE_SIDECAR=OFF
+cmake --build build-flare --target autobrane-serve
+```
+
+When compiled with `ENABLE_FLARE=ON` and `ENABLE_DEEPSEEK=OFF` (or whenever `AUTOBRANE_FLARE_URL` is set in the environment), the default `deepseek` profile automatically targets `family: flare_deepseek_v4`.
+
+---
+
+## 2. Configuration
+
+Configure the Flare endpoint either via environment variables or inside `~/.config/autobrane/config.yaml`:
+
+### Environment Variables
+- `AUTOBRANE_FLARE_URL`: Base URL for OpenAI-compatible inference (`/v1/chat/completions`, `/v1/completions`, `/v1/models`), e.g. `http://127.0.0.1:8000`.
+- `AUTOBRANE_FLARE_ADMIN_URL`: Optional separate admin/observatory base URL for `/admin/observatory/*`, `/admin/loras`, `/admin/steering`, `/admin/lexotomy` (defaults to `AUTOBRANE_FLARE_URL`).
+- `FLARE_API_KEY` (or custom env var name set via `AUTOBRANE_FLARE_API_KEY_ENV` / `extra.flare_api_key_env`): Optional Bearer token read from the environment at runtime. API keys are never written to `config.yaml`.
+
+### Profile `config.yaml` Example
+```yaml
+models:
+  - id: deepseek
+    family: flare_deepseek_v4
+    display_name: DeepSeek-V4.1
+    model_id: deepseek-v4.1-flash
+    extra:
+      flare_url: http://127.0.0.1:8000
+      flare_admin_url: http://127.0.0.1:8000
+      flare_api_key_env: FLARE_API_KEY
+      flare_lora_slot: "0"
+```
+
+Start `autobrane-serve`:
+```bash
+AUTOBRANE_FLARE_URL=http://127.0.0.1:8000 \
+  ./build-flare/apps/serve/autobrane-serve --port 8010 --load deepseek
+```
+
+---
+
+## 3. Supported Capabilities
+
+`FlareBackend` implements the full `ModelBackend` + `LoraExtension` contract against Flare:
+
+| Feature | Autobrane API | Flare Endpoint |
+|---|---|---|
+| Streaming generation (thinking + content + usage) | `/v1/chat/completions`, `/v1/completions` | `POST /v1/chat/completions`, `POST /v1/completions` (`stream: true`) |
+| Zero-token calibrated decisions & Auto-Think | `/v1/decisions`, `/v1/auto_think` | `POST /admin/observatory/decisions` |
+| Sequence NLL | `eval_nll` | `POST /admin/observatory/nll` |
+| Residual extraction & Autobrane/Xenobrane packs | `/v1/autobrane/extract` | `POST /admin/observatory/extract` (framed FP32 binary) |
+| Logit Lens & direct `lm_head` projection | `/v1/lens/logit` | `POST /admin/observatory/extract` + `POST /admin/observatory/project_logits` |
+| Jacobian Lens (LayerSpectrum, TokenCausal, ConceptLogit, R/S-Lens) | `/v1/lens/jacobian` | `POST /admin/observatory/patched_forward` + CPU Jacobi / cuSOLVER SVD |
+| Interchange patching & Causal Lens | `/v1/causal/*` | `POST /admin/observatory/patched_forward` |
+| SelfIE / Patchscopes verbalization | `/v1/autobrane/decode_peak` | `POST /admin/observatory/patchscope` |
+| Dynamic 4-stream steering & Sculpt Locks | `/v1/steering`, `/v1/autobrane/sculpt_locks` | `POST /admin/steering` |
+| Sparse logit biasing (Lexotomy) | `/v1/lexotomy` | `POST /admin/lexotomy` |
+| Branch steering (`sustained` / `impulse`) | `branch_steer` | `POST /admin/observatory/branch_steer` |
+| Hot-loaded PEFT LoRA slots & live scale | `/v1/lora`, `/v1/lora/load`, `/v1/lora/scale`, `/v1/lora/unload` | `GET/POST /admin/loras`, `PATCH/DELETE /admin/loras/{name}` |
+| Zero-tax live `ITAP`/`ITOK` oscilloscope stream | `GET /v1/taps/stream?fps=30` | `GET /admin/observatory/taps/stream` |
+
+### Zero-Tax Live Tap Relay
+`FlareBackend` only connects to Flare's `/admin/observatory/taps/stream` while at least one Studio `/v1/taps/stream` subscriber (or local `AF_UNIX` listener during generation) is active. When the last viewer disconnects, `autobrane-serve` immediately closes the upstream stream so Flare disables `obs_tap_enable` and restores zero-overhead production serving.
+
+### Overlay-Aware PMI Calibration Cache
+Any successful LoRA load/scale/unload, steering update, sculpt-lock change, or lexotomy update automatically invalidates `PmiNullCache`, and `/v1/decisions` / `/v1/autobrane/last_run` tag responses with `active_lora` (`loaded`, `name`, `scale`).
+
+---
+
+## 4. Building & Running Autobrane Studio on macOS
+
+### Prerequisites
+```bash
+brew install qt
+```
+
+### Build `.app` Bundle (and Optional `.dmg`)
+```bash
+./studio/bin/build-macos.sh          # builds studio/build/Autobrane.app
+./studio/bin/build-macos.sh --dmg    # also bundles Qt frameworks & creates DMG
+```
+
+### Connect to a Remote Server
+```bash
+./studio/build/Autobrane.app/Contents/MacOS/Autobrane --api-url http://<host>:8010
+```
+
+On macOS (and on Linux whenever `--api-url` points to a non-loopback host), Studio automatically streams live `ITAP`/`ITOK` activation packets over HTTP from `GET /v1/taps/stream?fps=30` with automatic reconnect backoff (`1s -> 2s -> 5s`) and uses native Cocoa open/save file dialogs.

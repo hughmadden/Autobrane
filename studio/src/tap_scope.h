@@ -3,7 +3,10 @@
 #include <QColor>
 #include <QElapsedTimer>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QPointF>
+#include <QPointer>
 #include <QQuickPaintedItem>
 #include <QSocketNotifier>
 #include <QTimer>
@@ -23,6 +26,7 @@
 class TapScopeItem : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(QString socketPath READ socketPath WRITE setSocketPath NOTIFY socketPathChanged)
+    Q_PROPERTY(QString streamUrl READ streamUrl WRITE setStreamUrl NOTIFY streamUrlChanged)
     Q_PROPERTY(QString vocabPath READ vocabPath WRITE setVocabPath NOTIFY vocabChanged)
     Q_PROPERTY(QString tapLensPath READ tapLensPath WRITE setTapLensPath NOTIFY tapLensChanged)
     Q_PROPERTY(bool tapLensActive READ tapLensActive NOTIFY tapLensChanged)
@@ -164,6 +168,9 @@ public:
     QString socketPath() const { return m_socketPath; }
     void setSocketPath(const QString &path);
 
+    QString streamUrl() const { return m_streamUrl; }
+    void setStreamUrl(const QString &url);
+
     QString vocabPath() const { return m_vocabPath; }
     void setVocabPath(const QString &path);
     QString resolveTokenText(int tokenId) const;
@@ -239,6 +246,7 @@ public:
 
 signals:
     void socketPathChanged();
+    void streamUrlChanged();
     void vocabChanged();
     void tapLensChanged();
     void traceChanged();
@@ -262,6 +270,11 @@ private:
     void bindSocket();
     void closeSocket();
     void onSocketReadable();
+    void connectStream();
+    void closeStream();
+    void onStreamReadyRead();
+    void onStreamFinished();
+    void scheduleStreamReconnect();
     void handleItap(const std::uint8_t *data, std::size_t len);
     void handleIxen(const std::uint8_t *data, std::size_t len);
     void handleItok(const std::uint8_t *data, std::size_t len);
@@ -272,6 +285,13 @@ private:
     float estimateDynTemp(float entropyNats, bool inThinking) const;
 
     QString m_socketPath;
+    QString m_streamUrl;
+    QNetworkAccessManager m_streamNet;
+    QPointer<QNetworkReply> m_streamReply;
+    QByteArray m_streamBuf;
+    QTimer m_streamReconnectTimer;
+    int m_streamBackoffMs = 1000;
+    static constexpr std::uint32_t kMaxStreamFrameBytes = 4u * 1024u * 1024u;
     QString m_vocabPath;
     std::shared_ptr<const VocabTable> m_vocab;
     std::unordered_map<int, QString> m_dynamicTokens;

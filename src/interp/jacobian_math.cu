@@ -109,6 +109,83 @@ void orthonormalize(std::vector<std::vector<float>>& basis) {
   }
 }
 
+// Pure-C++ symmetric Jacobi eigensolver for small r x r Gram matrices (r <= 32).
+// Produces ascending eigenvalues in `evals` and column-major unit eigenvectors in `evecs_cm`,
+// matching cusolverDnDsyevd(CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER).
+void solve_sym_eig_cpu(const std::vector<double>& G, int r, std::vector<double>& evals,
+                       std::vector<double>& evecs_cm) {
+  std::vector<double> A = G;
+  std::vector<double> Q(static_cast<std::size_t>(r) * r, 0.0);
+  for (int i = 0; i < r; ++i) Q[static_cast<std::size_t>(i) * r + i] = 1.0;
+
+  double max_diag = 0.0;
+  for (int i = 0; i < r; ++i) max_diag = std::max(max_diag, std::abs(A[static_cast<std::size_t>(i) * r + i]));
+  const double tol = std::max(1e-15, 1e-13 * max_diag);
+  const int max_iters = std::max(64, 100 * r * r);
+
+  for (int iter = 0; iter < max_iters; ++iter) {
+    int p = 0, q = 1;
+    double max_off = 0.0;
+    for (int i = 0; i < r; ++i) {
+      for (int j = i + 1; j < r; ++j) {
+        const double v = std::abs(A[static_cast<std::size_t>(i) * r + j]);
+        if (v > max_off) {
+          max_off = v;
+          p = i;
+          q = j;
+        }
+      }
+    }
+    if (max_off <= tol) break;
+
+    const double app = A[static_cast<std::size_t>(p) * r + p];
+    const double aqq = A[static_cast<std::size_t>(q) * r + q];
+    const double apq = A[static_cast<std::size_t>(p) * r + q];
+    const double tau = (aqq - app) / (2.0 * apq);
+    const double t = (tau >= 0.0 ? 1.0 : -1.0) / (std::abs(tau) + std::sqrt(1.0 + tau * tau));
+    const double c = 1.0 / std::sqrt(1.0 + t * t);
+    const double s = t * c;
+
+    A[static_cast<std::size_t>(p) * r + p] = app - t * apq;
+    A[static_cast<std::size_t>(q) * r + q] = aqq + t * apq;
+    A[static_cast<std::size_t>(p) * r + q] = 0.0;
+    A[static_cast<std::size_t>(q) * r + p] = 0.0;
+
+    for (int k = 0; k < r; ++k) {
+      if (k == p || k == q) continue;
+      const double akp = A[static_cast<std::size_t>(k) * r + p];
+      const double akq = A[static_cast<std::size_t>(k) * r + q];
+      const double np = c * akp - s * akq;
+      const double nq = s * akp + c * akq;
+      A[static_cast<std::size_t>(k) * r + p] = A[static_cast<std::size_t>(p) * r + k] = np;
+      A[static_cast<std::size_t>(k) * r + q] = A[static_cast<std::size_t>(q) * r + k] = nq;
+    }
+    for (int k = 0; k < r; ++k) {
+      const double qkp = Q[static_cast<std::size_t>(k) * r + p];
+      const double qkq = Q[static_cast<std::size_t>(k) * r + q];
+      Q[static_cast<std::size_t>(k) * r + p] = c * qkp - s * qkq;
+      Q[static_cast<std::size_t>(k) * r + q] = s * qkp + c * qkq;
+    }
+  }
+
+  std::vector<int> order(static_cast<std::size_t>(r));
+  std::iota(order.begin(), order.end(), 0);
+  std::sort(order.begin(), order.end(), [&](int a, int b) {
+    return A[static_cast<std::size_t>(a) * r + a] < A[static_cast<std::size_t>(b) * r + b];
+  });
+
+  evals.assign(static_cast<std::size_t>(r), 0.0);
+  evecs_cm.assign(static_cast<std::size_t>(r) * r, 0.0);
+  for (int col = 0; col < r; ++col) {
+    const int src = order[static_cast<std::size_t>(col)];
+    evals[static_cast<std::size_t>(col)] = A[static_cast<std::size_t>(src) * r + src];
+    for (int row = 0; row < r; ++row) {
+      evecs_cm[static_cast<std::size_t>(col) * r + row] =
+          Q[static_cast<std::size_t>(row) * r + src];
+    }
+  }
+}
+
 }  // namespace
 
 JacobianLensResult solve_jacobian_spectrum_jvp(
@@ -150,28 +227,33 @@ JacobianLensResult solve_jacobian_spectrum_jvp(
   std::vector<double> evals(r, 0.0);
   std::vector<double> evecs_cm(static_cast<std::size_t>(r) * r, 0.0);
 
-  AB_CUDA_CHECK(cudaSetDevice(device_id));
-  cusolverDnHandle_t solver = nullptr;
-  AB_CUSOLVER_CHECK(cusolverDnCreate(&solver));
-  double *d_G = nullptr, *d_W = nullptr, *d_work = nullptr;
-  int* d_info = nullptr;
-  AB_CUDA_CHECK(cudaMalloc(&d_G, G.size() * sizeof(double)));
-  AB_CUDA_CHECK(cudaMalloc(&d_W, r * sizeof(double)));
-  AB_CUDA_CHECK(cudaMalloc(&d_info, sizeof(int)));
-  AB_CUDA_CHECK(cudaMemcpy(d_G, G.data(), G.size() * sizeof(double), cudaMemcpyHostToDevice));
-  int lwork = 0;
-  AB_CUSOLVER_CHECK(cusolverDnDsyevd_bufferSize(
-      solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, r, d_G, r, d_W, &lwork));
-  AB_CUDA_CHECK(cudaMalloc(&d_work, static_cast<std::size_t>(std::max(1, lwork)) * sizeof(double)));
-  AB_CUSOLVER_CHECK(cusolverDnDsyevd(solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, r,
-                                     d_G, r, d_W, d_work, lwork, d_info));
-  AB_CUDA_CHECK(cudaMemcpy(evals.data(), d_W, r * sizeof(double), cudaMemcpyDeviceToHost));
-  AB_CUDA_CHECK(cudaMemcpy(evecs_cm.data(), d_G, evecs_cm.size() * sizeof(double), cudaMemcpyDeviceToHost));
-  cudaFree(d_work);
-  cudaFree(d_info);
-  cudaFree(d_W);
-  cudaFree(d_G);
-  cusolverDnDestroy(solver);
+  const bool use_gpu = (device_id >= 0 && cudaSetDevice(device_id) == cudaSuccess);
+  if (use_gpu) {
+    cusolverDnHandle_t solver = nullptr;
+    AB_CUSOLVER_CHECK(cusolverDnCreate(&solver));
+    double *d_G = nullptr, *d_W = nullptr, *d_work = nullptr;
+    int* d_info = nullptr;
+    AB_CUDA_CHECK(cudaMalloc(&d_G, G.size() * sizeof(double)));
+    AB_CUDA_CHECK(cudaMalloc(&d_W, r * sizeof(double)));
+    AB_CUDA_CHECK(cudaMalloc(&d_info, sizeof(int)));
+    AB_CUDA_CHECK(cudaMemcpy(d_G, G.data(), G.size() * sizeof(double), cudaMemcpyHostToDevice));
+    int lwork = 0;
+    AB_CUSOLVER_CHECK(cusolverDnDsyevd_bufferSize(
+        solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, r, d_G, r, d_W, &lwork));
+    AB_CUDA_CHECK(cudaMalloc(&d_work, static_cast<std::size_t>(std::max(1, lwork)) * sizeof(double)));
+    AB_CUSOLVER_CHECK(cusolverDnDsyevd(solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, r,
+                                       d_G, r, d_W, d_work, lwork, d_info));
+    AB_CUDA_CHECK(cudaMemcpy(evals.data(), d_W, r * sizeof(double), cudaMemcpyDeviceToHost));
+    AB_CUDA_CHECK(cudaMemcpy(evecs_cm.data(), d_G, evecs_cm.size() * sizeof(double), cudaMemcpyDeviceToHost));
+    cudaFree(d_work);
+    cudaFree(d_info);
+    cudaFree(d_W);
+    cudaFree(d_G);
+    cusolverDnDestroy(solver);
+  } else {
+    cudaGetLastError();  // Clear any cudaSetDevice error on CPU-only hosts.
+    solve_sym_eig_cpu(G, r, evals, evecs_cm);
+  }
 
   JacobianLensResult res;
   res.mode = JacobianMode::LayerSpectrum;

@@ -180,7 +180,9 @@ std::string infer_lora_model_family(const std::string& base_model,
   if (bm.find("nemochonk") != std::string::npos || bm.find("mistral") != std::string::npos) {
     return "nemochonk";
   }
-  if (bm.find("deepseek") != std::string::npos) return "deepseek_v4";
+  if (bm.find("deepseek") != std::string::npos || bm.find("flare") != std::string::npos) {
+    return "deepseek_v4";
+  }
   if (bm.find("muse") != std::string::npos || bm.find("glimmer") != std::string::npos) {
     return "muse_glimmer";
   }
@@ -200,8 +202,25 @@ std::string infer_lora_model_family(const std::string& base_model,
     if (n.find("mixer.in_proj") != std::string::npos || n.find("mixer.out_proj") != std::string::npos) {
       return "nemotron_cascade";
     }
+    if (n.find("attn.linears.wq_a") != std::string::npos ||
+        n.find("attn.linears.wkv") != std::string::npos ||
+        n.find("attn.linears.wo_a") != std::string::npos ||
+        n.find("self_attn.q_a_proj") != std::string::npos ||
+        n.find("self_attn.kv_a_proj_with_mqa") != std::string::npos) {
+      return "deepseek_v4";
+    }
   }
   return {};
+}
+
+bool lora_family_compatible(const std::string& adapter_family, const std::string& target_family) {
+  if (adapter_family.empty() || target_family.empty()) return true;
+  auto canonical = [](const std::string& f) -> std::string {
+    const std::string low = to_lower_copy(f);
+    if (low == "flare_deepseek_v4" || low == "flare") return "deepseek_v4";
+    return low;
+  };
+  return canonical(adapter_family) == canonical(target_family);
 }
 
 LoraDescriptor inspect_lora_adapter(const std::filesystem::path& path) {

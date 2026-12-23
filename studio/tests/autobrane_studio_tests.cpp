@@ -2968,6 +2968,108 @@ private slots:
                  qPrintable(QString("Expected interpolated residual (~0.707, ~0.707), got (%1, %2)").arg(v0[0]).arg(v0[1])));
     }
 
+    void remoteTapHttpStreamAndUrlSelection() {
+        // 1. EngineClient::tapStreamUrl switches automatically for non-loopback or missing socket
+        const QByteArray prevOffscreen = qgetenv("AUTOBRANE_OFFSCREEN_TEST");
+        qunsetenv("AUTOBRANE_OFFSCREEN_TEST");
+        auto restoreEnv = qScopeGuard([&]() {
+            if (!prevOffscreen.isEmpty()) qputenv("AUTOBRANE_OFFSCREEN_TEST", prevOffscreen);
+        });
+
+        EngineClient ec;
+        ec.setApiBaseUrl(QStringLiteral("http://127.0.0.1:8010"));
+#ifndef Q_OS_MAC
+        QVERIFY(ec.tapStreamUrl().isEmpty());
+        ec.setTapSocketPath({});
+        QCOMPARE(ec.tapStreamUrl(), QStringLiteral("http://127.0.0.1:8010/v1/taps/stream?fps=30"));
+        ec.setTapSocketPath(QStringLiteral("/tmp/autobrane-taps.sock"));
+        QVERIFY(ec.tapStreamUrl().isEmpty());
+#endif
+        ec.setApiBaseUrl(QStringLiteral("http://example.invalid:8010"));
+        QCOMPARE(ec.tapStreamUrl(), QStringLiteral("http://example.invalid:8010/v1/taps/stream?fps=30"));
+
+        // 2. TapScopeItem::streamUrl parses chunked [u32_le len][ITAP] + [u32_le len][ITOK] over HTTP
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+
+        struct WireItap {
+            std::uint32_t magic = 0x50415449u;
+            std::uint16_t version = 1;
+            std::uint16_t phase = 1;
+            std::uint16_t num_taps = 4;
+            std::uint16_t hidden_dim = 16;
+            std::uint32_t seq = 1;
+            std::int32_t token_id = 42;
+            std::int32_t pos = 7;
+            std::uint16_t spec_accepted = 1;
+            std::uint16_t spec_width = 2;
+            std::uint32_t reserved = 0x800002BCu;
+            std::uint64_t timestamp_us = 1000;
+        };
+        struct WireItok {
+            std::uint32_t magic = 0x4B4F5449u;
+            std::uint16_t version = 1;
+            std::uint16_t phase = 1;
+            std::uint16_t num_tokens = 2;
+            std::uint16_t reserved = 0;
+            std::int32_t pos = 8;
+            std::uint64_t timestamp_us = 2000;
+        };
+        auto frameBytes = [](const QByteArray &payload) -> QByteArray {
+            const std::uint32_t n = static_cast<std::uint32_t>(payload.size());
+            QByteArray out(4, Qt::Uninitialized);
+            out[0] = static_cast<char>(n & 0xFFu);
+            out[1] = static_cast<char>((n >> 8) & 0xFFu);
+            out[2] = static_cast<char>((n >> 16) & 0xFFu);
+            out[3] = static_cast<char>((n >> 24) & 0xFFu);
+            out.append(payload);
+            return out;
+        };
+
+        QByteArray itapPkt;
+        WireItap h1{};
+        itapPkt.append(reinterpret_cast<const char *>(&h1), sizeof(h1));
+        std::vector<std::uint16_t> bf(4 * 16, 0x3F00u);  // BF16 0.5
+        itapPkt.append(reinterpret_cast<const char *>(bf.data()), static_cast<int>(bf.size() * 2));
+
+        QByteArray itokPkt;
+        WireItok h2{};
+        itokPkt.append(reinterpret_cast<const char *>(&h2), sizeof(h2));
+        const std::int32_t tids[2] = {42, 43};
+        itokPkt.append(reinterpret_cast<const char *>(tids), sizeof(tids));
+
+        const QByteArray body = frameBytes(itapPkt) + frameBytes(itokPkt);
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            QTcpSocket *sock = srv.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, body]() {
+                if (sock->property("sent").toBool()) return;
+                sock->setProperty("sent", true);
+                const QByteArray resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: application/octet-stream\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "Connection: keep-alive\r\n\r\n";
+                sock->write(resp);
+                // Split across two chunks mid-frame to prove partial-read framing reassembly!
+                const int mid = body.size() / 2;
+                const QByteArray c1 = body.left(mid);
+                const QByteArray c2 = body.mid(mid);
+                sock->write(QByteArray::number(c1.size(), 16) + "\r\n" + c1 + "\r\n");
+                sock->flush();
+                QTimer::singleShot(25, sock, [sock, c2]() {
+                    sock->write(QByteArray::number(c2.size(), 16) + "\r\n" + c2 + "\r\n");
+                    sock->flush();
+                });
+            });
+        });
+
+        TapScopeItem scope;
+        scope.setStreamUrl(QStringLiteral("http://127.0.0.1:%1/v1/taps/stream?fps=30").arg(srv.serverPort()));
+        QTRY_VERIFY_WITH_TIMEOUT(scope.packetsTotal() >= 1 && scope.traceLength() >= 2, 3000);
+        QCOMPARE(scope.position(), 8);
+        scope.setStreamUrl({});
+    }
+
 private:
     static void writeFile(const QString &path, const QByteArray &contents) {
         QFile file(path);

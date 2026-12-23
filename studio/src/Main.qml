@@ -90,14 +90,15 @@ ApplicationWindow {
         }
     }
 
-    // Single persistent global AF_UNIX TapScope collector — always bound to engine.tapSocketPath
-    // so live taps from any model are captured with zero tab-switch socket races.
+    // Single persistent global TapScope collector — binds to local AF_UNIX socket on local Linux,
+    // or streams framed ITAP/ITOK over HTTP (/v1/taps/stream?fps=30) on macOS / remote hosts.
     TapScopeItem {
         id: globalTapScope
         property string lastModelKey: ""
         visible: false
         width: 1; height: 1
-        socketPath: engine.tapSocketPath
+        socketPath: engine.tapStreamUrl.length > 0 ? "" : engine.tapSocketPath
+        streamUrl: engine.tapStreamUrl
         accentColor: win.accentCol
         vocabPath: {
             var mid = engine.activeModel.length > 0 ? engine.activeModel : win.activeModelTabId

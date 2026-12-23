@@ -1,7 +1,15 @@
-QT += core gui qml quick quickcontrols2 network dbus svg
+QT += core gui qml quick quickcontrols2 network svg
+
+macx {
+    QT += widgets
+    CONFIG += app_bundle
+    TARGET = Autobrane
+} else {
+    QT += dbus
+    TARGET = autobrane
+}
 
 CONFIG += c++20 release
-TARGET = autobrane
 TEMPLATE = app
 
 INCLUDEPATH += src

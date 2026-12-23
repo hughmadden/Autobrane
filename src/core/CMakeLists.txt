@@ -20,3 +20,9 @@ target_link_libraries(autobrane_core PUBLIC
   ZLIB::ZLIB
   Threads::Threads
 )
+if(ENABLE_FLARE)
+  target_compile_definitions(autobrane_core PRIVATE AUTOBRANE_ENABLE_FLARE=1)
+endif()
+if(ENABLE_DEEPSEEK)
+  target_compile_definitions(autobrane_core PRIVATE AUTOBRANE_ENABLE_DEEPSEEK=1)
+endif()

@@ -7,10 +7,12 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
 #include <QRadialGradient>
+#include <QUrl>
 #include <QWheelEvent>
 
 #include <sys/socket.h>
@@ -437,9 +439,13 @@ TapScopeItem::TapScopeItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
         }
     });
     m_repaintTimer.start();
+
+    m_streamReconnectTimer.setSingleShot(true);
+    connect(&m_streamReconnectTimer, &QTimer::timeout, this, &TapScopeItem::connectStream);
 }
 
 TapScopeItem::~TapScopeItem() {
+    closeStream();
     closeSocket();
 }
 
@@ -449,6 +455,131 @@ void TapScopeItem::setSocketPath(const QString &path) {
     closeSocket();
     bindSocket();
     emit socketPathChanged();
+}
+
+void TapScopeItem::setStreamUrl(const QString &url) {
+    const QString trimmed = url.trimmed();
+    if (m_streamUrl == trimmed) return;
+    m_streamUrl = trimmed;
+    closeStream();
+    m_streamBackoffMs = 1000;
+    if (!m_streamUrl.isEmpty()) {
+        connectStream();
+    }
+    emit streamUrlChanged();
+}
+
+void TapScopeItem::connectStream() {
+    if (m_streamUrl.isEmpty()) return;
+    closeStream();
+    QNetworkRequest req{QUrl(m_streamUrl)};
+    req.setTransferTimeout(0);
+    req.setRawHeader("Accept", "application/octet-stream");
+    req.setRawHeader("Cache-Control", "no-cache");
+    m_streamReply = m_streamNet.get(req);
+    if (!m_streamReply) {
+        scheduleStreamReconnect();
+        return;
+    }
+    connect(m_streamReply, &QNetworkReply::readyRead, this, &TapScopeItem::onStreamReadyRead);
+    connect(m_streamReply, &QNetworkReply::finished, this, &TapScopeItem::onStreamFinished);
+}
+
+void TapScopeItem::closeStream() {
+    m_streamReconnectTimer.stop();
+    m_streamBuf.clear();
+    if (m_streamReply) {
+        QNetworkReply *old = m_streamReply;
+        m_streamReply = nullptr;
+        old->disconnect(this);
+        old->abort();
+        old->deleteLater();
+    }
+}
+
+void TapScopeItem::scheduleStreamReconnect() {
+    if (m_streamUrl.isEmpty()) return;
+    const int delay = m_streamBackoffMs;
+    if (m_streamBackoffMs < 2000) m_streamBackoffMs = 2000;
+    else m_streamBackoffMs = 5000;
+    m_streamReconnectTimer.start(delay);
+}
+
+void TapScopeItem::onStreamReadyRead() {
+    if (!m_streamReply) return;
+    const QByteArray chunk = m_streamReply->readAll();
+    if (chunk.isEmpty()) return;
+    m_streamBuf.append(chunk);
+
+    m_inBurst = true;
+    int consumed = 0;
+    const int total = m_streamBuf.size();
+    const auto *base = reinterpret_cast<const std::uint8_t *>(m_streamBuf.constData());
+    bool fatalFrameError = false;
+
+    while (total - consumed >= 4) {
+        const std::uint8_t *p = base + consumed;
+        const std::uint32_t frameLen =
+            static_cast<std::uint32_t>(p[0]) |
+            (static_cast<std::uint32_t>(p[1]) << 8) |
+            (static_cast<std::uint32_t>(p[2]) << 16) |
+            (static_cast<std::uint32_t>(p[3]) << 24);
+        if (frameLen == 0) {
+            consumed += 4;
+            continue;
+        }
+        if (frameLen > kMaxStreamFrameBytes) {
+            fatalFrameError = true;
+            break;
+        }
+        if (static_cast<std::size_t>(total - consumed) < 4u + static_cast<std::size_t>(frameLen)) {
+            break;
+        }
+        m_streamBackoffMs = 1000;
+        const std::uint8_t *payload = p + 4;
+        consumed += 4 + static_cast<int>(frameLen);
+        if (frameLen >= 4) {
+            std::uint32_t magic = 0;
+            std::memcpy(&magic, payload, 4);
+            if (magic == kTapMagic) {
+                handleItap(payload, frameLen);
+            } else if (magic == kXenoMagic) {
+                handleIxen(payload, frameLen);
+            } else if (magic == kTokMagic) {
+                handleItok(payload, frameLen);
+            }
+        }
+    }
+    if (consumed > 0) {
+        m_streamBuf.remove(0, consumed);
+    }
+    m_inBurst = false;
+    if (m_traceDirty) {
+        m_traceDirty = false;
+        emit traceChanged();
+    }
+    if (m_telemetryDirty) {
+        m_telemetryDirty = false;
+        emit telemetryChanged();
+    }
+    if (fatalFrameError) {
+        closeStream();
+        scheduleStreamReconnect();
+    }
+}
+
+void TapScopeItem::onStreamFinished() {
+    auto *reply = qobject_cast<QNetworkReply *>(sender());
+    if (!reply || reply != m_streamReply) {
+        if (reply) reply->deleteLater();
+        return;
+    }
+    m_streamReply = nullptr;
+    m_streamBuf.clear();
+    reply->deleteLater();
+    if (!m_streamUrl.isEmpty()) {
+        scheduleStreamReconnect();
+    }
 }
 
 void TapScopeItem::setVocabPath(const QString &path) {

@@ -87,3 +87,17 @@ if(ENABLE_INKLING AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/inkling/CMakeLists
   add_test(NAME test_inkling_lora COMMAND test_inkling_lora)
   set_tests_properties(test_inkling_lora PROPERTIES LABELS "inkling;lora;kernels")
 endif()
+
+if(ENABLE_FLARE AND EXISTS ${PROJECT_SOURCE_DIR}/src/models/flare_remote/CMakeLists.txt)
+  add_executable(test_flare_backend test_flare_backend.cpp)
+  autobrane_internal_includes(test_flare_backend)
+  target_link_libraries(test_flare_backend PRIVATE
+    autobrane_core
+    autobrane_interp
+    autobrane_models
+    autobrane_serve
+    httplib::httplib
+  )
+  add_test(NAME test_flare_backend COMMAND test_flare_backend)
+  set_tests_properties(test_flare_backend PROPERTIES LABELS "flare;serve;interp")
+endif()

@@ -160,9 +160,27 @@ AutobraneConfig build_default_config() {
   {
     ProfileConfig m;
     m.id = "deepseek";
-    m.family = "deepseek_v4";
+    const char* env_flare_url = std::getenv("AUTOBRANE_FLARE_URL");
+    const char* env_flare_admin_url = std::getenv("AUTOBRANE_FLARE_ADMIN_URL");
+    const char* env_flare_key_env = std::getenv("AUTOBRANE_FLARE_API_KEY_ENV");
+    const bool flare_env_set = (env_flare_url != nullptr && *env_flare_url != '\0');
+#if defined(AUTOBRANE_ENABLE_FLARE) && !defined(AUTOBRANE_ENABLE_DEEPSEEK)
+    const bool use_flare_default = true;
+#else
+    const bool use_flare_default = flare_env_set;
+#endif
+    m.family = use_flare_default ? "flare_deepseek_v4" : "deepseek_v4";
     m.display_name = "DeepSeek-V4.1";
     m.model_id = "deepseek-v4.1-flash";
+    if (use_flare_default) {
+      m.extra["flare_url"] =
+          flare_env_set ? std::string(env_flare_url) : std::string("http://127.0.0.1:8000");
+      if (env_flare_admin_url && *env_flare_admin_url) {
+        m.extra["flare_admin_url"] = std::string(env_flare_admin_url);
+      }
+      m.extra["flare_api_key_env"] =
+          (env_flare_key_env && *env_flare_key_env) ? std::string(env_flare_key_env) : "FLARE_API_KEY";
+    }
     m.model_dir = first_existing({
         cfg.data_dir / "models/deepseek-v41-tier5",
         home / "Code/Whalord/models/deepseek-v41-tier5",
@@ -189,7 +207,8 @@ AutobraneConfig build_default_config() {
     m.enable_sidecar_l1b = true;
     m.experts_quant = "rtr";
     m.legacy_port = 8015;
-    m.provider_aliases = {"deepseek", "whalord", "custom:whalord", "tier5_pure_lru_rtr2p5"};
+    m.provider_aliases = {"deepseek", "whalord", "custom:whalord", "tier5_pure_lru_rtr2p5",
+                          "flare", "flare_deepseek_v4"};
     m.tap_socket_path = cfg.tap_socket;
     cfg.models.push_back(std::move(m));
   }
@@ -489,6 +508,23 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
         m.provider_aliases = n["provider_aliases"].as<std::vector<std::string>>();
       }
       m.tap_socket_path = n["tap_socket_path"].as<std::string>(cfg.tap_socket);
+      if (n["extra"] && n["extra"].IsMap()) {
+        for (const auto& kv : n["extra"]) {
+          const std::string k = kv.first.as<std::string>("");
+          if (!k.empty()) m.extra[k] = kv.second.as<std::string>("");
+        }
+      }
+      if (m.family == "flare_deepseek_v4" || m.family == "flare") {
+        if (m.extra.find("flare_url") == m.extra.end() || m.extra["flare_url"].empty()) {
+          const char* env_u = std::getenv("AUTOBRANE_FLARE_URL");
+          m.extra["flare_url"] = (env_u && *env_u) ? std::string(env_u) : "http://127.0.0.1:8000";
+        }
+        if (m.extra.find("flare_admin_url") == m.extra.end()) {
+          if (const char* env_a = std::getenv("AUTOBRANE_FLARE_ADMIN_URL"); env_a && *env_a) {
+            m.extra["flare_admin_url"] = std::string(env_a);
+          }
+        }
+      }
       cfg.models.push_back(std::move(m));
     }
   }
@@ -590,6 +626,24 @@ void save_config(const AutobraneConfig& cfg, const std::filesystem::path& path) 
     out << YAML::Key << "legacy_port" << YAML::Value << m.legacy_port;
     out << YAML::Key << "provider_aliases" << YAML::Value << m.provider_aliases;
     out << YAML::Key << "tap_socket_path" << YAML::Value << m.tap_socket_path;
+    if (!m.extra.empty()) {
+      bool any_safe = false;
+      for (const auto& [ek, ev] : m.extra) {
+        const std::string lk = to_lower(ek);
+        const bool is_secret =
+            (lk.find("api_key") != std::string::npos || lk.find("token") != std::string::npos ||
+             lk.find("secret") != std::string::npos || lk.find("password") != std::string::npos) &&
+            !(lk.size() >= 4 && lk.compare(lk.size() - 4, 4, "_env") == 0);
+        if (!is_secret && !ev.empty()) {
+          if (!any_safe) {
+            out << YAML::Key << "extra" << YAML::Value << YAML::BeginMap;
+            any_safe = true;
+          }
+          out << YAML::Key << ek << YAML::Value << ev;
+        }
+      }
+      if (any_safe) out << YAML::EndMap;
+    }
     out << YAML::EndMap;
   }
   out << YAML::EndSeq;

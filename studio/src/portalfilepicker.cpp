@@ -1,6 +1,30 @@
-// xdg-desktop-portal FileChooser over D-Bus (pattern from Omacut, MIT).
 #include "portalfilepicker.h"
 
+#ifdef Q_OS_MAC
+#include <QDir>
+#include <QFileDialog>
+#include <QStandardPaths>
+
+PortalFilePicker::PortalFilePicker(QObject *parent) : FilePicker(parent) {}
+
+void PortalFilePicker::openFile(const QString &title, const QString &tag) {
+    const QString path = QFileDialog::getOpenFileName(nullptr, title);
+    if (!path.isEmpty())
+        emit openSelected(path, tag);
+}
+
+void PortalFilePicker::savePng(const QString &title, const QString &suggestedName) {
+    const QString baseDir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    const QString initial =
+        baseDir.isEmpty() ? suggestedName : QDir(baseDir).filePath(suggestedName);
+    const QString path = QFileDialog::getSaveFileName(
+        nullptr, title, initial, tr("PNG Images (*.png);;All Files (*)"));
+    if (!path.isEmpty())
+        emit saveSelected(path);
+}
+
+#else
+// xdg-desktop-portal FileChooser over D-Bus (pattern from Omacut, MIT).
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
@@ -93,3 +117,4 @@ void PortalFilePicker::onPortalResponse(uint response, const QVariantMap &result
     else if (finishedMode == Mode::Save)
         emit saveSelected(url.toLocalFile());
 }
+#endif

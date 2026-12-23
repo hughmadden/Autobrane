@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <sstream>
 
@@ -158,7 +159,7 @@ json lora_status_to_json(const LoraStatus& s) {
 }
 
 json lora_desc_to_json(const LoraDescriptor& d, const std::string& target_family) {
-  const bool compatible = d.model_family.empty() || target_family.empty() || d.model_family == target_family;
+  const bool compatible = lora_family_compatible(d.model_family, target_family);
   return {
       {"id", d.id},
       {"name", d.name},
@@ -375,6 +376,7 @@ nlohmann::json AutobraneServer::server_config_json() const {
                     "/swap/<model>", "/v1/server/config", "/v1/live", "/v1/live/snapshot",
                     "/v1/steering", "/v1/steering/extract", "/v1/lexotomy", "/v1/loop",
                     "/v1/lora", "/v1/lora/load", "/v1/lora/scale", "/v1/lora/unload", "/v1/lora/download",
+                    "/v1/taps/stream",
                     "/v1/eval/nll", "/v1/space/build", "/v1/space/jobs", "/v1/lens/logit",
                     "/v1/lens/jacobian", "/v1/autobrane/*", "/v1/xenobrane/*", "/v1/concepts/*",
                     "/v1/loom/*"})},
@@ -458,7 +460,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       const auto mi = b ? b->info() : ModelInfo{};
       const auto tit = st.model_telemetry.find(mc.id);
       const TelemetrySnapshot ts = tit != st.model_telemetry.end() ? tit->second : TelemetrySnapshot{};
-      const bool files_present = !mc.model_dir.empty() && std::filesystem::exists(mc.model_dir);
+      const bool is_remote_flare = (mc.family == "flare_deepseek_v4" || mc.family == "flare");
+      const bool files_present =
+          is_remote_flare || (!mc.model_dir.empty() && std::filesystem::exists(mc.model_dir));
       const bool pack_present =
           !mc.expert_pack_path.empty() && std::filesystem::exists(mc.expert_pack_path);
       const bool space_present =
@@ -1340,7 +1344,17 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
   });
 
   // ── Zero-Output-Token Calibrated Decision API (/v1/decisions) & Live Hub ─────────────────────
-  svr.Post("/v1/decisions", [this, pinned_model_key](const httplib::Request& req,
+  auto active_lora_meta_json = [this](const std::string& target) -> json {
+    if (auto* b = coord_.find_backend(target); b && b->is_loaded()) {
+      if (auto* lre = b->lora_ext()) {
+        const LoraStatus ls = lre->lora_status();
+        return {{"loaded", ls.loaded}, {"name", ls.name}, {"scale", ls.scale}};
+      }
+    }
+    return {{"loaded", false}, {"name", ""}, {"scale", 0.0f}};
+  };
+
+  svr.Post("/v1/decisions", [this, pinned_model_key, active_lora_meta_json](const httplib::Request& req,
                                                      httplib::Response& res) {
     try {
       const json body = json::parse(req.body);
@@ -1466,6 +1480,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             {"model", model_id_str},
             {"model_key", target},
             {"debias", dreq.debias},
+            {"active_lora", active_lora_meta_json(target)},
             {"results", std::move(results_arr)},
             {"usage",
              {{"prefix_tokens", batch_res.prefix_tokens},
@@ -1499,6 +1514,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       if (unload_after) coord_.unload_all("post-request");
       res.set_content(json({{"ok", true},
                             {"model", target},
+                            {"active_lora", active_lora_meta_json(target)},
                             {"best_index", result.best_index},
                             {"logprobs", result.logprobs},
                             {"probs", result.probs},
@@ -1794,6 +1810,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         persist_lora_cfg();
       }
 
+      pmi_cache_.clear();
       push_log("LoRA " + (path_str.empty() ? std::string("cleared") : std::filesystem::path(path_str).filename().string()) +
                " on " + target + " (mode=" + lora_mode_to_string(mode) + ", scale=" + std::to_string(scale) +
                (applied_live ? ", live)" : (reloaded ? ", reloaded)" : ", saved)")));
@@ -1829,6 +1846,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         }
       });
       (void)st;
+      pmi_cache_.clear();
 
       json resp = build_lora_status_payload(target);
       resp["applied_live"] = applied_live;
@@ -1872,6 +1890,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         }
       }
 
+      pmi_cache_.clear();
       push_log("Cleared LoRA on " + target + (applied_live ? " (live)" : (reloaded ? " (reloaded)" : " (saved)")));
       json resp = build_lora_status_payload(target);
       resp["applied_live"] = applied_live;
@@ -2111,6 +2130,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
         }
       }
       coord_.set_armed_sculpt_locks(target, locks, true);
+      pmi_cache_.clear();
       json arr = json::array();
       for (const auto& sp : locks) arr.push_back(lock_to_json(sp));
       res.set_content(json({{"ok", true}, {"model", target}, {"count", arr.size()}, {"locks", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace),
@@ -2219,7 +2239,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
-  svr.Get("/v1/autobrane/last_run", [this, pinned_model_key](const httplib::Request& req,
+  svr.Get("/v1/autobrane/last_run", [this, pinned_model_key, active_lora_meta_json](const httplib::Request& req,
                                                              httplib::Response& res) {
     try {
       const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
@@ -2228,11 +2248,151 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       snap["requested_model"] = target;
       snap["tap_recorded_model"] = tap_streamer_.active_model();
       snap["tap_recorded_packets"] = tap_streamer_.recorded_packet_count();
+      const std::string meta_model =
+          (snap.contains("model_key") && snap["model_key"].is_string() && !snap["model_key"].get<std::string>().empty())
+              ? snap["model_key"].get<std::string>()
+              : target;
+      snap["active_lora"] = active_lora_meta_json(meta_model);
       res.set_content(snap.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     } catch (const std::exception& ex) {
       res.status = 400;
       res.set_content(json({{"ok", false}, {"error", ex.what()}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
+  });
+
+  // ── Universal Remote Framed ITAP/ITOK Stream (GET /v1/taps/stream[?fps=N]) ───────────────────
+  svr.Get("/v1/taps/stream", [this](const httplib::Request& req, httplib::Response& res) {
+    int fps = 0;
+    if (req.has_param("fps")) {
+      try {
+        fps = std::clamp(std::stoi(req.get_param_value("fps")), 0, 240);
+      } catch (...) {
+        fps = 0;
+      }
+    }
+    const int64_t min_itap_interval_us = (fps > 0) ? (1000000LL / fps) : 0LL;
+
+    constexpr std::size_t kMaxTapStreamQueue = 256;
+    struct StreamClient {
+      std::mutex mu;
+      std::condition_variable cv;
+      struct QueuedFrame {
+        std::vector<uint8_t> framed;
+        bool droppable_itap = false;
+      };
+      std::deque<QueuedFrame> queue;
+      bool closed = false;
+      bool in_burst = false;
+      int64_t last_itap_us = 0;
+      uint64_t listener_id = 0;
+    };
+    auto client = std::make_shared<StreamClient>();
+
+    client->listener_id = tap_streamer_.add_listener(
+        [client, min_itap_interval_us](const uint8_t* data, std::size_t len) {
+          if (!data || len < 4) return;
+          uint32_t magic = 0;
+          std::memcpy(&magic, data, 4);
+          const bool is_itap = (magic == 0x50415449u && len >= sizeof(TapHeaderV1));
+          bool is_idle = false;
+          if (is_itap) {
+            TapHeaderV1 hdr{};
+            std::memcpy(&hdr, data, sizeof(hdr));
+            is_idle = (hdr.phase == static_cast<uint16_t>(TapPhase::Idle));
+          }
+          const bool droppable = is_itap && !is_idle;
+
+          const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+
+          std::lock_guard<std::mutex> lk(client->mu);
+          if (client->closed) return;
+          if (is_idle) {
+            client->in_burst = false;
+          } else if (droppable) {
+            if (!client->in_burst) {
+              // Never drop the first ITAP packet of a burst.
+              client->in_burst = true;
+              client->last_itap_us = now_us;
+            } else if (min_itap_interval_us > 0 &&
+                       (now_us - client->last_itap_us) < min_itap_interval_us) {
+              return;
+            } else {
+              client->last_itap_us = now_us;
+            }
+          }
+
+          if (client->queue.size() >= kMaxTapStreamQueue) {
+            auto drop_it = std::find_if(client->queue.begin(), client->queue.end(),
+                                        [](const StreamClient::QueuedFrame& qf) {
+                                          return qf.droppable_itap;
+                                        });
+            if (drop_it != client->queue.end()) {
+              client->queue.erase(drop_it);
+            } else {
+              client->queue.pop_front();
+            }
+          }
+
+          std::vector<uint8_t> framed(4 + len);
+          const uint32_t plen = static_cast<uint32_t>(len);
+          framed[0] = static_cast<uint8_t>(plen & 0xFFu);
+          framed[1] = static_cast<uint8_t>((plen >> 8) & 0xFFu);
+          framed[2] = static_cast<uint8_t>((plen >> 16) & 0xFFu);
+          framed[3] = static_cast<uint8_t>((plen >> 24) & 0xFFu);
+          std::memcpy(framed.data() + 4, data, len);
+          client->queue.push_back(StreamClient::QueuedFrame{std::move(framed), droppable});
+          client->cv.notify_one();
+        });
+
+    res.set_header("Cache-Control", "no-cache");
+    res.set_header("X-Accel-Buffering", "no");
+    res.set_chunked_content_provider(
+        "application/octet-stream",
+        [this, client](std::size_t, httplib::DataSink& sink) -> bool {
+          if (!running_.load(std::memory_order_acquire)) {
+            sink.done();
+            return false;
+          }
+          std::vector<std::vector<uint8_t>> batch;
+          {
+            std::unique_lock<std::mutex> lk(client->mu);
+            client->cv.wait_for(lk, std::chrono::milliseconds(100), [&]() {
+              return !client->queue.empty() || client->closed ||
+                     !running_.load(std::memory_order_acquire);
+            });
+            if (!running_.load(std::memory_order_acquire) || client->closed) {
+              sink.done();
+              return false;
+            }
+            while (!client->queue.empty() && batch.size() < 32) {
+              batch.push_back(std::move(client->queue.front().framed));
+              client->queue.pop_front();
+            }
+          }
+          if (batch.empty()) {
+            return sink.is_writable();
+          }
+          for (const auto& frame : batch) {
+            if (!sink.write(reinterpret_cast<const char*>(frame.data()), frame.size())) {
+              return false;
+            }
+          }
+          return true;
+        },
+        [this, client](bool) {
+          uint64_t lid = 0;
+          {
+            std::lock_guard<std::mutex> lk(client->mu);
+            client->closed = true;
+            lid = client->listener_id;
+            client->listener_id = 0;
+            client->queue.clear();
+          }
+          client->cv.notify_all();
+          if (lid != 0) tap_streamer_.remove_listener(lid);
+        });
   });
 
   svr.Post("/v1/autobrane/replay_taps", [this, pinned_model_key](const httplib::Request& req,
@@ -2463,6 +2623,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       }
 
       const double apply_ms = apply_steering_if_loaded(target);
+      pmi_cache_.clear();
       res.set_content(json({{"ok", true},
                             {"model", target},
                             {"loaded", b != nullptr && b->is_loaded()},
@@ -2674,6 +2835,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       if (auto* b = coord_.find_backend(target); b && b->is_loaded()) {
         b->set_lexotomy(ls);
       }
+      pmi_cache_.clear();
       res.set_content(json({{"ok", true}, {"model", target}, {"count", ls.token_ids.size()}}).dump(-1, ' ', false, json::error_handler_t::replace),
                       "application/json");
     } catch (const std::exception& ex) {

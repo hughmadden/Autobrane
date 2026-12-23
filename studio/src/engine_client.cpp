@@ -119,6 +119,16 @@ void EngineClient::initDefaultModelStubs() {
     m_braidState.insert(QStringLiteral("veos"), 0.0);
 }
 
+namespace {
+
+bool isLoopbackApiUrl(const QString &apiBaseUrl) {
+    const QString host = QUrl(apiBaseUrl).host().toLower();
+    return host.isEmpty() || host == QStringLiteral("127.0.0.1") ||
+           host == QStringLiteral("localhost") || host == QStringLiteral("::1");
+}
+
+}  // namespace
+
 void EngineClient::setApiBaseUrl(const QString &url) {
     QString trimmed = url.trimmed();
     while (trimmed.endsWith(QLatin1Char('/')))
@@ -127,16 +137,37 @@ void EngineClient::setApiBaseUrl(const QString &url) {
         trimmed = QStringLiteral("http://127.0.0.1:8010");
     if (trimmed == m_apiBaseUrl)
         return;
+    const QString prevStream = tapStreamUrl();
     m_apiBaseUrl = trimmed;
     emit apiBaseUrlChanged();
+    if (tapStreamUrl() != prevStream)
+        emit tapStreamUrlChanged();
     refreshAll();
 }
 
 void EngineClient::setTapSocketPath(const QString &path) {
     if (path == m_tapSocketPath)
         return;
+    const QString prevStream = tapStreamUrl();
     m_tapSocketPath = path;
     emit tapSocketPathChanged();
+    if (tapStreamUrl() != prevStream)
+        emit tapStreamUrlChanged();
+}
+
+QString EngineClient::tapStreamUrl() const {
+    if (!qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST"))
+        return {};
+#ifdef Q_OS_MAC
+    return m_apiBaseUrl + QStringLiteral("/v1/taps/stream?fps=30");
+#else
+    if (!isLoopbackApiUrl(m_apiBaseUrl) || m_tapSocketPath.isEmpty())
+        return m_apiBaseUrl + QStringLiteral("/v1/taps/stream?fps=30");
+    const QFileInfo sockDir(QFileInfo(m_tapSocketPath).dir().absolutePath());
+    if (!sockDir.exists() || !sockDir.isWritable())
+        return m_apiBaseUrl + QStringLiteral("/v1/taps/stream?fps=30");
+    return {};
+#endif
 }
 
 QNetworkRequest EngineClient::makeJsonRequest(const QString &path) const {
@@ -311,9 +342,15 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
     m_swapping = obj.value(QStringLiteral("swapping")).toBool();
     m_activeOperation = obj.value(QStringLiteral("active_operation")).toString();
     const QString srvTapSock = obj.value(QStringLiteral("tap_socket")).toString();
-    if (!srvTapSock.isEmpty() && srvTapSock != m_tapSocketPath) {
+#ifndef Q_OS_MAC
+    if (!srvTapSock.isEmpty() && isLoopbackApiUrl(m_apiBaseUrl) &&
+        qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST") &&
+        srvTapSock != m_tapSocketPath) {
         setTapSocketPath(srvTapSock);
     }
+#else
+    Q_UNUSED(srvTapSock);
+#endif
     m_tapRecordedPackets = obj.value(QStringLiteral("tap_recorded_packets")).toInt(0);
     m_tapRecordedModel = obj.value(QStringLiteral("tap_recorded_model")).toString();
     if (obj.contains(QStringLiteral("last_swap")) && obj.value(QStringLiteral("last_swap")).isObject())

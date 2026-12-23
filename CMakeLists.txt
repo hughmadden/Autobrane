@@ -32,6 +32,7 @@ option(ENABLE_DEEPSEEK  "Enable DeepSeek-V4.1 backend" ON)
 option(ENABLE_INKLING   "Enable Inkling-2 backend" ON)
 option(ENABLE_BRAID     "Enable Braid Kotodama/Toroid inference backend" ON)
 option(ENABLE_CASCADE   "Enable NVIDIA Nemotron Cascade 3 backend" ON)
+option(ENABLE_FLARE     "Enable remote Flare HTTP/Observatory backend" ON)
 option(ENABLE_SIDECAR   "Compile optional sm_75+ secondary-GPU sidecar kernels" ON)
 
 set(CMAKE_CXX_STANDARD 20)

@@ -16,6 +16,7 @@ class EngineClient : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString apiBaseUrl READ apiBaseUrl WRITE setApiBaseUrl NOTIFY apiBaseUrlChanged)
     Q_PROPERTY(QString tapSocketPath READ tapSocketPath WRITE setTapSocketPath NOTIFY tapSocketPathChanged)
+    Q_PROPERTY(QString tapStreamUrl READ tapStreamUrl NOTIFY tapStreamUrlChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY statusChanged)
     Q_PROPERTY(bool swapping READ swapping NOTIFY statusChanged)
     Q_PROPERTY(QString activeModel READ activeModel NOTIFY statusChanged)
@@ -139,6 +140,7 @@ public:
 
     QString tapSocketPath() const { return m_tapSocketPath; }
     void setTapSocketPath(const QString &path);
+    QString tapStreamUrl() const;
 
     bool connected() const { return m_connected; }
     bool swapping() const { return m_swapping; }
@@ -473,6 +475,7 @@ public:
 signals:
     void apiBaseUrlChanged();
     void tapSocketPathChanged();
+    void tapStreamUrlChanged();
     void statusChanged();
     void hardwareChanged();
     void logsChanged();
@@ -562,7 +565,11 @@ private:
     bool m_autoThinkProbeBusy = false;
     QVariantMap m_decisionResult;
     QString m_apiBaseUrl = QStringLiteral("http://127.0.0.1:8010");
+#ifdef Q_OS_MAC
+    QString m_tapSocketPath;
+#else
     QString m_tapSocketPath = QStringLiteral("/tmp/autobrane-taps.sock");
+#endif
 
     bool m_connected = false;
     bool m_swapping = false;

@@ -4,6 +4,8 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <span>
 #include <string>
@@ -55,6 +57,9 @@ inline uint32_t pack_tap_meta(float eff_temp, bool in_thinking, float accept_or_
 
 class TapStreamer {
  public:
+  using PacketListener = std::function<void(const uint8_t*, std::size_t)>;
+  using DemandCallback = std::function<void(bool needed)>;
+
   TapStreamer(std::string socket_path, int32_t hidden_dim, int32_t num_taps = 4);
   ~TapStreamer();
   TapStreamer(const TapStreamer&) = delete;
@@ -70,6 +75,13 @@ class TapStreamer {
   [[nodiscard]] bool suppressed() const noexcept { return suppressed_; }
   [[nodiscard]] const std::string& socket_path() const noexcept { return path_; }
 
+  // Remote/in-process listener fanout and demand signaling (zero-tax tap relay).
+  uint64_t add_listener(PacketListener cb);
+  void remove_listener(uint64_t id);
+  [[nodiscard]] std::size_t listener_count() const;
+  void set_demand_callback(DemandCallback cb);
+
+  void emit_raw_packet(std::span<const uint8_t> pkt) noexcept;
   void emit_device_bf16(const void* taps_dev, cudaStream_t producer_stream, TapPhase phase,
                         int32_t token_id, int32_t pos, uint16_t spec_accepted = 0,
                         uint16_t spec_width = 0, uint32_t meta_packed = 0) noexcept;
@@ -101,6 +113,11 @@ class TapStreamer {
   int32_t last_recorded_pos_ = -1;
   uint16_t last_recorded_phase_ = 0;
   std::deque<std::vector<uint8_t>> last_flight_;
+
+  mutable std::mutex listener_mu_;
+  uint64_t next_listener_id_ = 1;
+  std::map<uint64_t, PacketListener> listeners_;
+  DemandCallback demand_cb_;
 };
 
 }  // namespace autobrane

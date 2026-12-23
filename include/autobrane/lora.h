@@ -116,6 +116,11 @@ PeftLoraConfig parse_peft_lora_config(const std::filesystem::path& path);
 std::string infer_lora_model_family(const std::string& base_model,
                                     const std::vector<std::string>& tensor_names);
 
+// Returns true when an adapter family is compatible with a backend's model family
+// (e.g., "flare_deepseek_v4" / "flare" <-> "deepseek_v4").
+[[nodiscard]] bool lora_family_compatible(const std::string& adapter_family,
+                                          const std::string& target_family);
+
 // Fast header-only inspection of a local PEFT LoRA adapter directory or .safetensors file.
 LoraDescriptor inspect_lora_adapter(const std::filesystem::path& path);
 

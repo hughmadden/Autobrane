@@ -21,6 +21,9 @@
 #ifdef AUTOBRANE_ENABLE_BRAID
 #include "models/braid/braid_backend.h"
 #endif
+#ifdef AUTOBRANE_ENABLE_FLARE
+#include "models/flare_remote/flare_backend.h"
+#endif
 
 namespace autobrane {
 
@@ -46,6 +49,10 @@ void register_builtin_backends() {
 #endif
 #ifdef AUTOBRANE_ENABLE_BRAID
   reg.register_family("braid", create_braid_backend);
+#endif
+#ifdef AUTOBRANE_ENABLE_FLARE
+  reg.register_family("flare_deepseek_v4", create_flare_backend);
+  reg.register_family("flare", create_flare_backend);
 #endif
 }
 

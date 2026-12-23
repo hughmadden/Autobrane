@@ -22,7 +22,7 @@ This project fuses **three open-source pieces** into a live **observability, mec
 
 | Pillar | What You Can See, Test, or Swap Live | Verified Result (`DeepSeek-V4.1-Flash-1214`, Vision ON) |
 |---|---|---|
-| **1. Zero-Restart Hot-Reload of Weights** | Push a `.safetensors` LoRA (PEFT or native `blocks.<L>`) across all GPUs mid-chat without restarting, dial `scale` smoothly (`0.0 ↔ 0.5 ↔ 1.0`), cleanly drain/unload, and keep every variant's KV cache strictly isolated — even across slot shuffles and reboots. | **`402.1 ms`** live 4-GPU `TinyERC3` push (**`0` dropped tokens**) · **`0.6 ms`** live scale scrub · **`2.1 ms`** safe drain/delete · **`26/26`** exact Stock parity at `scale=0.0` · **`0/0/0/0`** cross-alias KV leaks · **`99.9976%`** NVMe reload across `slot 0 → 1` reboot (`884 ms` on 8-GPU SM89) |
+| **1. Zero-Restart Hot-Reload of Weights** | Push a `.safetensors` LoRA (PEFT or native `blocks.<L>`) across all GPUs mid-chat without restarting, dial `scale` smoothly (`0.0 ↔ 0.5 ↔ 1.0`), cleanly drain/unload, and keep every variant's KV cache strictly isolated — even across slot shuffles and reboots. | **`402.1 ms`** live 4-GPU `TinyERC3` push (**`0` dropped tokens**) · **`0.6 ms`** live scale scrub · **`2.1 ms`** safe drain/delete · **`26/26`** exact Stock parity at `scale=0.0` · **`0/0/0/0`** cross-alias KV leaks · **`99.9976%`** NVMe reload across `slot 0 → 1` reboot |
 | **2. Real-Time Glass-Box Observability (Tier 1)** | Stream 8 depth layers (`L4, L9, L14, L19, L24, L29, L34, Final`) onto a live 3D/2D 10,000-concept map at `30 fps`, track Out-of-Brane (`OOB`) scratchpad energy, and `Alt+Click` peaks for plain-English **SelfIE** decodes. | **`0 B` local GPU VRAM** for `autobrane-serve` sidecar · `8/8` finite tap layers · SelfIE **`190.8 ms`** · `~1.3 MB/s` over SSH · **`< 1 s`** automatic tap shutoff when Studio closes |
 | **3. Quantitative Testing & Calibration Suite (Tier 2)** | Run **zero-output-token** rubric classification (`Raw` vs. null-context `PMI` debiasing, auto-invalidated on any LoRA/steering swap), probe difficulty calibration (**Auto-Think**), discover & knockout-test unnamed **`ξ` circuits**, and fork counterfactual timelines in the **Loom**. | **`output_tokens = 0`**, `valid_mass = 1.00`, PMI `< 10 ms` (auto-recalibrates on overlay change) · Auto-Think `0.25/low` vs `0.76/high` (`9.5 ms`) · `ξ` Knockout **`4.15×`** causal ratio · Loom fork/prune/3D-export PASS |
 | **4. Formal Causal Proof Lenses (Tier 3)** | Test *why* the model chose an answer (or why `TinyERC3` shifted it): track layer-by-layer token emergence (**Logit Lens**), audit exact residual margins (**Logit Race**), transplant subspaces (**Causal Swap** `FULL \| 256D \| OOB`), and map sensitivity (**Jacobian** + **Thought Chain**). | Logit Lens `21` layers (**`550.6 ms`**) · Logit Race **`0.0043`** exactness error · Causal Swap **`FULL 1.13` \| `256D 1.04` \| `OOB 0.87`** · Jacobian `σ = 3.65`, `dim = 6` · Thought Chain `5` nodes / `5` edges |
@@ -52,8 +52,7 @@ flowchart LR
 ```
 
 > **Verification Status:**  
-> All `24/24` observatory/hot-reload tests, `56/56` Vision+Tools checks, `24/24` quality checks, native macOS Apple Silicon Qt `6.12.1` Studio build & unit tests (`25 passed, 0 failed, 1 skipped`, `48f573e930`+), and all **8 live macOS Retina Studio screenshots (`Section 3.1`)** are captured and embedded below. One companion hardware item remains queued:
-> - **Discrete `8× RTX 4090 D (SM89 TP8)` Unified Observatory Core (`Section 4.10`)** — LoRA-only `TinyERC3` hot-reload on SM89 TP8 is already proven (`884.1 ms` 8-GPU live push); the combined Observatory + Overlays SM89 TP8 run is queued next.
+> All `24/24` observatory/hot-reload tests, `56/56` Vision+Tools checks, `24/24` quality checks, native macOS Apple Silicon Qt `6.12.1` Studio build & unit tests (`25 passed, 0 failed, 1 skipped`, `48f573e930`+), and all **8 live macOS Retina Studio screenshots (`Section 3.1`)** are hardware-verified on **`4× NVIDIA DGX Spark (GB10, SM121 TP4)`** and embedded below.
 
 ---
 
@@ -465,10 +464,9 @@ flowchart LR
 ### 4.3 Prerequisites & Target Hardware Notes
 
 - **Verified Reference Cluster (SM121 TP4):** `4× NVIDIA DGX Spark (GB10, 128 GiB unified memory each)` over `200 GbE` switched RoCEv2, CUDA `13.4`, NVIDIA driver `615.65+`, Rust `1.85+`, Python `3.12` + PyTorch + FlashInfer (`b12x`), CMake `≥ 3.28`, Ninja, `libcurl`, `openssl`, `sqlite3`, `zlib`, `yaml-cpp`.
-- **Also Applicable To (Discrete Multi-GPU):** `8× NVIDIA RTX 4090 D (48 GiB, SM89 TP8)` or equivalent NVLink/PCIe multi-GPU hosts (adjust `--ranks`, `--gpus`, and `--memory-limit` for your topology).
 - **Important Host Hygiene:**
   - Keep **Vision ALWAYS ON** (`--image-concurrency 4`; never pass `--language-model-only`).
-  - On **GB10 unified-memory hosts**, keep `vm.nr_hugepages = 0` (hugepages are for discrete-VRAM PCIe servers, not UMA).
+  - Keep `vm.nr_hugepages = 0` on GB10 unified-memory hosts (hugepages are unnecessary and counterproductive on UMA).
   - Keep Flare's `--admin-bind` (`127.0.0.1:8002`) and `autobrane-serve` (`127.0.0.1:8010`) bound to loopback and connect Studio via `ssh -N -L` on any shared network.
 
 ---
@@ -826,8 +824,7 @@ ssh -N -L 8010:127.0.0.1:8010 <flare-rank0-host>
 - **Zero Prefill Tax (`Stock` vs Active `TinyERC3`):** Cold Code `~30k/242k/293k` `10.19k / 11.09k / 11.18k` Stock vs `10.10k / 10.94k / 11.11k tok/s` `TinyERC3` (`~0.0%` tax); Cold Prose `~24k/190k/304k` `10.21k / 11.12k / 11.09k` vs `10.32k / 10.86k / 11.07k tok/s`.
 - **Warm Agentic `~300k + 10k` Delta (`C=1` / `C=4` shared `~300k` prefix, `0` CJK):** Code Stock `1,136 ms` TTFT · `C=1 84.1` · `C=4 168.1 agg / 45.9 med` vs `TinyERC3` `1,307 ms` · `C=1 75.8` · `C=4 171.1 agg / 47.4 med tok/s`; Prose Stock `1,261 ms` · `C=1 75.1` · `C=4 151.2 agg / 39.6 med` vs `TinyERC3` `1,254 ms` · `C=1 66.0` · `C=4 168.1 agg / 42.8 med tok/s`. Short (`~80`-tok) Code `C=1/C=8` `90.7 / 271.5 wall (38.0 med)` Stock vs `91.2 / 299.2 (39.4 med)` `TinyERC3`; Prose `65.8 / 238.8 (30.6 med)` vs `61.5 / 223.9 (28.4 med)`.
 - **Synthetic External Reference (`Local Inference Lab v0.9.2`, warm Stock):** Prefill `8k/64k/128k` `9.8k/11.2k/11.0k` srv; Decode `C=1` `67.8/68.5/73.3`, `C=8` `225.6/231.6/235.5`; `cc1` `106.7 med / 113.1 max` (`-4.7%` vs `112.0` non-overlay baseline due to idle graph-launch overhead, targeted next via CUDA 13.2+ Graph Conditional `IF` nodes).
-- **Companion Discrete-GPU Note (`8× RTX 4090 D 48 GB`, SM89 TP8 LoRA-only `K=8, L30..37`):** `884.1 ms` 8-GPU zero-restart `TinyERC3` push (`0` drops), `~0.0%` prefill tax at `42.6k tok/s`, `511.4 med / 541.7 max cc1`, and `2,493.3 tok/s` Copy-Drafting. `[PLACEHOLDER: Unified SM89 TP8 Autobrane + Overlays run queued next.]`
-- **Development Phases & Independent Audits:** Built across 4 independently audited phases (Phase 1 Hot-Reload Overlays → Phase 2 Observatory & `TapHub` → Phase 3 `FlareBackend` & macOS Studio → Phase 4 Hardware Qualification & Hardening: `wq_b` MXFP8 `scale_mma`, 1D RoPE geometry, native `blocks.<L>` loader, `32 MiB` Sculpt Locks body limit, slot-independent `PrefixHistory` canonicalization, `500 ms` tap keepalive, TP2 shape disambiguation, unit-normalized `ConceptLogit`, Darwin POSIX `fcntl` sockets, HTTP pack caching, and Apple Silicon Qt `6.12.1` verification + 8 live Retina captures). Next milestones: unified SM89 TP8 core, CUDA 13.2+ Conditional `IF` graph nodes, and 4-independent-prefix `300k` `C=4`.
+- **Development Phases & Independent Audits:** Built across 4 independently audited phases (Phase 1 Hot-Reload Overlays → Phase 2 Observatory & `TapHub` → Phase 3 `FlareBackend` & macOS Studio → Phase 4 Hardware Qualification & Hardening: `wq_b` MXFP8 `scale_mma`, 1D RoPE geometry, native `blocks.<L>` loader, `32 MiB` Sculpt Locks body limit, slot-independent `PrefixHistory` canonicalization, `500 ms` tap keepalive, TP2 shape disambiguation, unit-normalized `ConceptLogit`, Darwin POSIX `fcntl` sockets, HTTP pack caching, and Apple Silicon Qt `6.12.1` verification + 8 live Retina captures). Next milestones: CUDA 13.2+ Conditional `IF` graph nodes and 4-independent-prefix `300k` `C=4`.
 
 </details>
 

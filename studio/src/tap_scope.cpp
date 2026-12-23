@@ -419,7 +419,9 @@ struct TapScopeItem::TapLensBundle {
 TapScopeItem::TapScopeItem(QQuickItem *parent) : QQuickPaintedItem(parent) {
     setAcceptedMouseButtons(Qt::LeftButton);
     setAntialiasing(true);
+#ifndef Q_OS_MACOS
     setRenderTarget(QQuickPaintedItem::FramebufferObject);
+#endif
 
     m_repaintTimer.setInterval(33);  // 30 FPS smooth phosphor decay & sphere orbit
     connect(&m_repaintTimer, &QTimer::timeout, this, [this] {

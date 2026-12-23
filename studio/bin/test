@@ -5,6 +5,18 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p "$ROOT/build/tests"
 cd "$ROOT/build/tests"
 
-qmake6 "$ROOT/tests/autobrane_studio_tests.pro"
-make -j"$(nproc)"
+QMAKE=""
+if command -v qmake6 >/dev/null 2>&1; then
+  QMAKE="$(command -v qmake6)"
+elif [ -x /opt/homebrew/opt/qt/bin/qmake6 ]; then
+  QMAKE="/opt/homebrew/opt/qt/bin/qmake6"
+elif [ -x /usr/local/opt/qt/bin/qmake6 ]; then
+  QMAKE="/usr/local/opt/qt/bin/qmake6"
+else
+  QMAKE="qmake6"
+fi
+
+JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+"$QMAKE" "$ROOT/tests/autobrane_studio_tests.pro"
+make -j"$JOBS"
 QT_QPA_PLATFORM=offscreen ./autobrane_studio_tests "$@"

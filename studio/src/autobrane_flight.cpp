@@ -5,6 +5,7 @@
 
 #include <QCursor>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -16,7 +17,9 @@
 #include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
+#include <QStandardPaths>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVariantMap>
 #include <QWheelEvent>
 
@@ -384,6 +387,7 @@ AutobraneFlightItem::~AutobraneFlightItem() {
     abortReply(m_extractReply);
     abortReply(m_lockReply);
     abortReply(m_branchReply);
+    abortPackDownload();
 }
 
 void AutobraneFlightItem::initUnitGrids() {
@@ -451,6 +455,9 @@ void AutobraneFlightItem::setApiBaseUrl(const QString &url) {
     emit apiBaseUrlChanged();
     if (!m_apiBaseUrl.isEmpty() && lockedPinCount() > 0) {
         syncSculptLocksToServer();
+    }
+    if (m_isPreviewAtlas && !m_packPath.isEmpty() && !QFileInfo::exists(m_packPath)) {
+        loadPackFile();
     }
 }
 
@@ -555,6 +562,9 @@ void AutobraneFlightItem::setModelKey(const QString &key) {
     probes()->reset();
     m_modelKey = k;
     emit modelKeyChanged();
+    if (m_isPreviewAtlas && !m_packPath.isEmpty() && !QFileInfo::exists(m_packPath)) {
+        loadPackFile();
+    }
 }
 
 void AutobraneFlightItem::setAccentColor(const QColor &c) {
@@ -823,17 +833,147 @@ void AutobraneFlightItem::buildPreviewAtlas() {
 
 void AutobraneFlightItem::reloadPack() { loadPackFile(); }
 
+void AutobraneFlightItem::abortPackDownload() {
+    if (m_packDownloadReply) {
+        QNetworkReply *old = m_packDownloadReply;
+        m_packDownloadReply = nullptr;
+        old->disconnect(this);
+        old->abort();
+        old->deleteLater();
+    }
+    if (!m_packDownloadPartPath.isEmpty()) {
+        QFile::remove(m_packDownloadPartPath);
+        m_packDownloadPartPath.clear();
+    }
+    m_packDownloadUrl.clear();
+}
+
+void AutobraneFlightItem::fetchRemotePackIfNeeded() {
+    if (m_packPath.isEmpty() || m_modelKey.isEmpty()) return;
+    if (!qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST")) return;
+    const QString apiBase = resolvedApiBaseUrl();
+    if (apiBase.isEmpty()) return;
+
+    auto sanitizePart = [](const QString &s) {
+        QString out;
+        out.reserve(s.size());
+        for (QChar ch : s) {
+            if (ch.isLetterOrNumber() || ch == QLatin1Char('.') || ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
+                out.append(ch);
+            } else {
+                out.append(QLatin1Char('_'));
+            }
+        }
+        return out.isEmpty() ? QStringLiteral("pack.bin") : out;
+    };
+
+    const QString baseName = sanitizePart(QFileInfo(m_packPath).fileName());
+    const QString cacheKey = sanitizePart(m_modelKey) + QStringLiteral("_") + baseName;
+    const QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (cacheRoot.isEmpty()) return;
+    const QString cacheDir = QDir(cacheRoot).filePath(QStringLiteral("remote_packs"));
+    QDir().mkpath(cacheDir);
+    const QString cachePath = QDir(cacheDir).filePath(cacheKey);
+
+    if (QFileInfo::exists(cachePath) && QFileInfo(cachePath).size() >= 32) {
+        QFile probe(cachePath);
+        if (probe.open(QIODevice::ReadOnly) && probe.read(4) == QByteArrayLiteral("XBRN")) {
+            probe.close();
+            loadPackFromLocalFile(cachePath);
+            return;
+        }
+    }
+
+    QUrl url(apiBase + QStringLiteral("/v1/autobrane/pack"));
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("model"), m_modelKey);
+    url.setQuery(q);
+    const QString urlStr = url.toString();
+    if (m_packDownloadReply && m_packDownloadUrl == urlStr) return;
+
+    abortPackDownload();
+    const QString partPath = cachePath + QStringLiteral(".part");
+    auto outFile = std::make_shared<QFile>(partPath);
+    if (!outFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
+
+    QNetworkRequest req(url);
+    req.setTransferTimeout(0);
+    QNetworkReply *reply = m_net.get(req);
+    m_packDownloadReply = reply;
+    m_packDownloadUrl = urlStr;
+    m_packDownloadPartPath = partPath;
+    m_statusText = tr("Downloading Autobrane pack from %1…").arg(apiBase);
+    emit packChanged();
+
+    connect(reply, &QNetworkReply::readyRead, this, [reply, outFile]() {
+        const QByteArray chunk = reply->readAll();
+        if (!chunk.isEmpty() && outFile->isOpen()) {
+            outFile->write(chunk);
+        }
+    });
+
+    const QString expectedPackPath = m_packPath;
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, outFile, partPath, cachePath, expectedPackPath]() {
+                const bool isCurrent = (m_packDownloadReply == reply);
+                if (isCurrent) {
+                    m_packDownloadReply = nullptr;
+                    m_packDownloadUrl.clear();
+                    m_packDownloadPartPath.clear();
+                }
+                if (outFile->isOpen()) {
+                    const QByteArray tail = reply->readAll();
+                    if (!tail.isEmpty()) outFile->write(tail);
+                    outFile->flush();
+                    outFile->close();
+                }
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const bool ok = (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300);
+                reply->deleteLater();
+                if (!ok || !isCurrent || m_packPath != expectedPackPath) {
+                    QFile::remove(partPath);
+                    return;
+                }
+                QFile check(partPath);
+                if (!check.open(QIODevice::ReadOnly) || check.size() < 32 ||
+                    check.read(4) != QByteArrayLiteral("XBRN")) {
+                    check.close();
+                    QFile::remove(partPath);
+                    return;
+                }
+                check.close();
+                QFile::remove(cachePath);
+                if (!QFile::rename(partPath, cachePath)) {
+                    QFile::remove(partPath);
+                    return;
+                }
+                loadPackFromLocalFile(cachePath);
+            });
+}
+
 void AutobraneFlightItem::loadPackFile() {
-    if (m_packPath.isEmpty() || !QFileInfo::exists(m_packPath)) {
+    if (m_packPath.isEmpty()) {
+        abortPackDownload();
         if (!m_pack || !m_isPreviewAtlas) {
             buildPreviewAtlas();
         }
         return;
     }
+    if (!QFileInfo::exists(m_packPath)) {
+        if (!m_pack || !m_isPreviewAtlas) {
+            buildPreviewAtlas();
+        }
+        fetchRemotePackIfNeeded();
+        return;
+    }
+    abortPackDownload();
+    loadPackFromLocalFile(m_packPath);
+}
 
-    QFile f(m_packPath);
+void AutobraneFlightItem::loadPackFromLocalFile(const QString &localPath) {
+    QFile f(localPath);
     if (!f.open(QIODevice::ReadOnly)) {
-        m_statusText = "Failed to open Xenobrane pack: " + m_packPath;
+        m_statusText = "Failed to open Xenobrane pack: " + localPath;
         emit packChanged();
         return;
     }

@@ -2,7 +2,10 @@
 
 #include <QColor>
 #include <QImage>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QPointF>
+#include <QPointer>
 #include "brane_atlas.h"
 #include "flight_canvas.h"
 #include <QRectF>
@@ -29,6 +32,7 @@
 //   - Interactive 3D Draggable Sculpt Pin Orbs (+beta excite / -beta ablate), Lock, Locate & Cross-Model Porting
 class XenobraneStudioItem : public FlightCanvas {
     Q_OBJECT
+    Q_PROPERTY(QString apiBaseUrl READ apiBaseUrl WRITE setApiBaseUrl NOTIFY apiBaseUrlChanged)
     Q_PROPERTY(QString bundlePath READ bundlePath WRITE setBundlePath NOTIFY bundleChanged)
     Q_PROPERTY(QString bundleId READ bundleId NOTIFY bundleChanged)
     Q_PROPERTY(QString bundleName READ bundleName NOTIFY bundleChanged)
@@ -126,6 +130,7 @@ public:
     };
 
     explicit XenobraneStudioItem(QQuickItem *parent = nullptr);
+    ~XenobraneStudioItem() override;
 
     void paint(QPainter *painter) override;
     TileSnapshot buildAutobraneTile(const QString &modelId) const;
@@ -260,6 +265,9 @@ public:
     QString sculptStatus() const { return m_sculptStatus; }
 
     Q_INVOKABLE bool loadBundleFile(const QString &path);
+    Q_INVOKABLE bool loadBundleOrFetch(const QString &bundleId, const QString &path, bool allowRemoteFetch = true);
+    QString apiBaseUrl() const { return m_apiBaseUrl; }
+    void setApiBaseUrl(const QString &url);
     Q_INVOKABLE void ingestFlightResult(const QVariantMap &result);
     Q_INVOKABLE void syncFlightJobStatus(const QVariantMap &job);
     Q_INVOKABLE void ingestModelTrace(const QString &bundleId, const QString &prompt, int kDim,
@@ -290,6 +298,7 @@ public:
     Q_INVOKABLE QVariantList exportPinsPayload() const;
 
 signals:
+    void apiBaseUrlChanged();
     void bundleChanged();
     void viewChanged();
     void flightChanged();
@@ -588,4 +597,10 @@ private:
     QVariantList m_extractedMatches;
 
     QTimer m_timer;
+    QString m_apiBaseUrl = QStringLiteral("http://127.0.0.1:8010");
+    QNetworkAccessManager m_net;
+    QPointer<QNetworkReply> m_bundleDownloadReply;
+    QString m_bundleDownloadId;
+    QString m_bundleDownloadPartPath;
+    void abortBundleDownload();
 };

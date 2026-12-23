@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QCursor>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
@@ -11,9 +12,13 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMouseEvent>
+#include <QNetworkRequest>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
+#include <QStandardPaths>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -248,6 +253,10 @@ XenobraneStudioItem::XenobraneStudioItem(QQuickItem *parent) : FlightCanvas(pare
     m_timer.start();
 }
 
+XenobraneStudioItem::~XenobraneStudioItem() {
+    abortBundleDownload();
+}
+
 QColor XenobraneStudioItem::colorForModelId(const QString &modelId) {
     const QString k = modelId.toLower();
     if (k == QLatin1String("qwen4")) return QColor(QStringLiteral("#A855F7"));
@@ -373,10 +382,146 @@ void XenobraneStudioItem::buildDefaultAtlas() {
     refreshSearchResults();
 }
 
+void XenobraneStudioItem::setApiBaseUrl(const QString &url) {
+    QString trimmed = url.trimmed();
+    while (trimmed.endsWith(QLatin1Char('/'))) trimmed.chop(1);
+    if (m_apiBaseUrl == trimmed) return;
+    m_apiBaseUrl = trimmed;
+    emit apiBaseUrlChanged();
+}
+
+void XenobraneStudioItem::abortBundleDownload() {
+    if (m_bundleDownloadReply) {
+        QNetworkReply *old = m_bundleDownloadReply;
+        m_bundleDownloadReply = nullptr;
+        old->disconnect(this);
+        old->abort();
+        old->deleteLater();
+    }
+    if (!m_bundleDownloadPartPath.isEmpty()) {
+        QFile::remove(m_bundleDownloadPartPath);
+        m_bundleDownloadPartPath.clear();
+    }
+    m_bundleDownloadId.clear();
+}
+
 void XenobraneStudioItem::setBundlePath(const QString &path) {
     if (path == m_bundlePath) return;
     m_bundlePath = path;
     if (!path.isEmpty()) loadBundleFile(path);
+}
+
+bool XenobraneStudioItem::loadBundleOrFetch(const QString &bundleId, const QString &path, bool allowRemoteFetch) {
+    if (!path.isEmpty() && QFileInfo::exists(path)) {
+        abortBundleDownload();
+        return loadBundleFile(path);
+    }
+    if (bundleId.isEmpty() || !qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST") ||
+        m_apiBaseUrl.isEmpty()) {
+        return !path.isEmpty() && loadBundleFile(path);
+    }
+    auto sanitizePart = [](const QString &s) {
+        QString out;
+        out.reserve(s.size());
+        for (QChar ch : s) {
+            if (ch.isLetterOrNumber() || ch == QLatin1Char('.') || ch == QLatin1Char('_') || ch == QLatin1Char('-')) {
+                out.append(ch);
+            } else {
+                out.append(QLatin1Char('_'));
+            }
+        }
+        return out.isEmpty() ? QStringLiteral("bundle.xbrn2") : out;
+    };
+    const QString fileName = !path.isEmpty() ? sanitizePart(QFileInfo(path).fileName())
+                                             : (sanitizePart(bundleId) + QStringLiteral(".xbrn2"));
+    const QString cacheRoot = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (cacheRoot.isEmpty()) return false;
+    const QString cacheDir = QDir(cacheRoot).filePath(QStringLiteral("remote_bundles"));
+    QDir().mkpath(cacheDir);
+    const QString cachePath = QDir(cacheDir).filePath(fileName);
+
+    if (QFileInfo::exists(cachePath) && QFileInfo(cachePath).size() >= 24) {
+        QFile probe(cachePath);
+        if (probe.open(QIODevice::ReadOnly) && probe.read(4) == QByteArrayLiteral("XBRN")) {
+            probe.close();
+            return loadBundleFile(cachePath);
+        }
+    }
+
+    if (!allowRemoteFetch) {
+        return false;
+    }
+
+    if (m_bundleDownloadReply && m_bundleDownloadId == bundleId) {
+        return true;
+    }
+    abortBundleDownload();
+
+    QUrl url(m_apiBaseUrl + QStringLiteral("/v1/xenobrane/bundle"));
+    QUrlQuery q;
+    q.addQueryItem(QStringLiteral("id"), bundleId);
+    url.setQuery(q);
+
+    const QString partPath = cachePath + QStringLiteral(".part");
+    auto outFile = std::make_shared<QFile>(partPath);
+    if (!outFile->open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+
+    QNetworkRequest req(url);
+    req.setTransferTimeout(0);
+    QNetworkReply *reply = m_net.get(req);
+    m_bundleDownloadReply = reply;
+    m_bundleDownloadId = bundleId;
+    m_bundleDownloadPartPath = partPath;
+    m_statusText = tr("Downloading Xenobrane bundle %1…").arg(bundleId);
+    emit bundleChanged();
+
+    connect(reply, &QNetworkReply::readyRead, this, [reply, outFile]() {
+        const QByteArray chunk = reply->readAll();
+        if (!chunk.isEmpty() && outFile->isOpen()) {
+            outFile->write(chunk);
+        }
+    });
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, outFile, partPath, cachePath, bundleId]() {
+                const bool isCurrent = (m_bundleDownloadReply == reply);
+                if (isCurrent) {
+                    m_bundleDownloadReply = nullptr;
+                    m_bundleDownloadId.clear();
+                    m_bundleDownloadPartPath.clear();
+                }
+                if (outFile->isOpen()) {
+                    const QByteArray tail = reply->readAll();
+                    if (!tail.isEmpty()) outFile->write(tail);
+                    outFile->flush();
+                    outFile->close();
+                }
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const bool ok = (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300);
+                reply->deleteLater();
+                if (!ok || !isCurrent) {
+                    QFile::remove(partPath);
+                    if (isCurrent) {
+                        m_statusText = tr("Could not fetch Xenobrane bundle %1").arg(bundleId);
+                        emit bundleChanged();
+                    }
+                    return;
+                }
+                QFile check(partPath);
+                if (!check.open(QIODevice::ReadOnly) || check.size() < 24 ||
+                    check.read(4) != QByteArrayLiteral("XBRN")) {
+                    check.close();
+                    QFile::remove(partPath);
+                    return;
+                }
+                check.close();
+                QFile::remove(cachePath);
+                if (!QFile::rename(partPath, cachePath)) {
+                    QFile::remove(partPath);
+                    return;
+                }
+                loadBundleFile(cachePath);
+            });
+    return true;
 }
 
 bool XenobraneStudioItem::loadBundleFile(const QString &path) {

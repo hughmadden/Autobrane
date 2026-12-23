@@ -158,7 +158,7 @@ void EngineClient::setTapSocketPath(const QString &path) {
 QString EngineClient::tapStreamUrl() const {
     if (!qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST"))
         return {};
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     return m_apiBaseUrl + QStringLiteral("/v1/taps/stream?fps=30");
 #else
     if (!isLoopbackApiUrl(m_apiBaseUrl) || m_tapSocketPath.isEmpty())
@@ -167,6 +167,14 @@ QString EngineClient::tapStreamUrl() const {
     if (!sockDir.exists() || !sockDir.isWritable())
         return m_apiBaseUrl + QStringLiteral("/v1/taps/stream?fps=30");
     return {};
+#endif
+}
+
+bool EngineClient::localServerControl() const {
+#ifdef Q_OS_MACOS
+    return false;
+#else
+    return isLoopbackApiUrl(m_apiBaseUrl);
 #endif
 }
 
@@ -342,7 +350,7 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
     m_swapping = obj.value(QStringLiteral("swapping")).toBool();
     m_activeOperation = obj.value(QStringLiteral("active_operation")).toString();
     const QString srvTapSock = obj.value(QStringLiteral("tap_socket")).toString();
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     if (!srvTapSock.isEmpty() && isLoopbackApiUrl(m_apiBaseUrl) &&
         qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST") &&
         srvTapSock != m_tapSocketPath) {
@@ -743,6 +751,11 @@ void EngineClient::scheduleStartupPollBurst() {
 }
 
 void EngineClient::startServer(const QString &optionalModelToLoad) {
+    if (!localServerControl()) {
+        emit toast(tr("Remote server lifecycle is managed on the server host (%1)").arg(m_apiBaseUrl), false);
+        refreshAll();
+        return;
+    }
     if (m_serverBusy)
         return;
     const bool loadAfter = !m_startUnloaded && !optionalModelToLoad.isEmpty();
@@ -828,6 +841,10 @@ void EngineClient::startServerUnloaded() {
 }
 
 void EngineClient::stopServer() {
+    if (!localServerControl()) {
+        emit toast(tr("Remote server lifecycle is managed on the server host (%1)").arg(m_apiBaseUrl), false);
+        return;
+    }
     if (m_serverBusy)
         return;
     m_serverBusy = true;
@@ -892,6 +909,11 @@ void EngineClient::stopServer() {
 }
 
 void EngineClient::restartServer(const QString &optionalModelToLoad) {
+    if (!localServerControl()) {
+        emit toast(tr("Remote server lifecycle is managed on the server host (%1)").arg(m_apiBaseUrl), false);
+        refreshAll();
+        return;
+    }
     if (m_serverBusy)
         return;
     const bool loadAfter = !m_startUnloaded && !optionalModelToLoad.isEmpty();

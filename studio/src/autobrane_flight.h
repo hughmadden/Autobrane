@@ -520,6 +520,9 @@ private:
     void initUnitGrids();
     void buildPreviewAtlas();
     void loadPackFile();
+    void loadPackFromLocalFile(const QString &localPath);
+    void fetchRemotePackIfNeeded();
+    void abortPackDownload();
     void ensureKernel(float deg);
     void evalCoarseField(const std::vector<float> &weights, std::vector<float> &outCoarse) const;
     void sampleZ(double tVal, double lVal, std::vector<float> &outZ) const;
@@ -742,6 +745,9 @@ private:
     QPointer<QNetworkReply> m_extractReply;
     QPointer<QNetworkReply> m_lockReply;
     QPointer<QNetworkReply> m_branchReply;
+    QPointer<QNetworkReply> m_packDownloadReply;
+    QString m_packDownloadUrl;
+    QString m_packDownloadPartPath;
 
     // Imported Loom single-chain metadata (root -> selected branch)
     QString m_loomSessionId;

@@ -194,12 +194,13 @@ Item {
 
     readonly property bool inAutobraneGrid: xenoCanvas.braneSpace === "autobrane" && root.autobraneGridView
 
-    function ensureBundleLoaded(bundleId) {
+    function ensureBundleLoaded(bundleId, allowRemoteFetch) {
         if (!bundleId || bundleId.length === 0 || bundleId === "preview_atlas") return true
         const bundle = engine.xenoBundles.find(b => b.bundle_id === bundleId)
-        if (bundle && bundle.path && (!xenoCanvas.bundleLoaded || xenoCanvas.bundleId !== bundleId)) {
-            if (!xenoCanvas.loadBundleFile(bundle.path)) {
-                root.bundleError = xenoCanvas.statusText
+        if (bundle && (!xenoCanvas.bundleLoaded || xenoCanvas.bundleId !== bundleId)) {
+            const doFetch = (allowRemoteFetch === undefined) ? true : Boolean(allowRemoteFetch)
+            if (!xenoCanvas.loadBundleOrFetch(bundleId, bundle.path || "", doFetch)) {
+                if (doFetch) root.bundleError = xenoCanvas.statusText
                 return false
             }
             root.openedBundle = null
@@ -214,7 +215,7 @@ Item {
         if (engine.xenoBundles && engine.xenoBundles.length > 0) {
             const targetId = root.selectedBundleId || String(engine.xenoBundles[0].bundle_id || "")
             if (targetId.length > 0)
-                root.ensureBundleLoaded(targetId)
+                root.ensureBundleLoaded(targetId, false)
         }
     }
 
@@ -358,7 +359,7 @@ Item {
                 id: builder
                 studio: root
                 onSelectBundle: bundle => {
-                    if (bundle.path && !xenoCanvas.loadBundleFile(bundle.path)) {
+                    if (!xenoCanvas.loadBundleOrFetch(bundle.bundle_id || "", bundle.path || "")) {
                         root.bundleError = xenoCanvas.statusText
                         return
                     }
@@ -646,6 +647,7 @@ Item {
 
                             XenobraneStudioItem {
                                 id: xenoCanvas
+                                apiBaseUrl: engine.apiBaseUrl
                                 visible: !root.inAutobraneGrid
                                 anchors.fill: parent
                                 anchors.topMargin: tools.in3D ? 0 : xenoTopHud.y + xenoTopHud.height + 2

@@ -22,7 +22,9 @@ const QColor kSelfColors[9] = {
 
 LinkMassCanvas::LinkMassCanvas(QQuickItem *parent) : QQuickPaintedItem(parent) {
     setAntialiasing(true);
+#ifndef Q_OS_MACOS
     setRenderTarget(QQuickPaintedItem::FramebufferObject);
+#endif
 }
 
 void LinkMassCanvas::setLinkMass(const QVariantMap &v) {

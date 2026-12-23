@@ -8,6 +8,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <fstream>
 #include <sstream>
 
 namespace autobrane {
@@ -31,6 +32,66 @@ std::filesystem::path expand_tilde_path(const std::string& raw) {
     }
   }
   return std::filesystem::path(raw);
+}
+
+std::string sanitize_header_filename(const std::string& name) {
+  std::string out;
+  out.reserve(name.size());
+  for (unsigned char ch : name) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+        (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-') {
+      out.push_back(static_cast<char>(ch));
+    } else {
+      out.push_back('_');
+    }
+  }
+  return out.empty() ? std::string("pack.bin") : out;
+}
+
+bool serve_xbrn_binary_file(const std::filesystem::path& path, httplib::Response& res) {
+  std::error_code ec;
+  if (path.empty() || !std::filesystem::is_regular_file(path, ec)) {
+    return false;
+  }
+  const auto file_size = std::filesystem::file_size(path, ec);
+  if (ec || file_size < 32) {
+    return false;
+  }
+  auto stream = std::make_shared<std::ifstream>(path, std::ios::binary);
+  if (!stream->is_open()) {
+    return false;
+  }
+  char magic[4] = {};
+  stream->read(magic, 4);
+  if (stream->gcount() != 4 || std::memcmp(magic, "XBRN", 4) != 0) {
+    return false;
+  }
+  stream->seekg(0, std::ios::beg);
+  const std::string safe_name = sanitize_header_filename(path.filename().string());
+  res.set_header("Content-Disposition", "attachment; filename=\"" + safe_name + "\"");
+  res.set_header("X-Autobrane-Filename", safe_name);
+  res.set_header("Cache-Control", "no-cache");
+  res.set_content_provider(
+      static_cast<std::size_t>(file_size), "application/octet-stream",
+      [stream](std::size_t offset, std::size_t length, httplib::DataSink& sink) -> bool {
+        if (!stream->good()) {
+          stream->clear();
+        }
+        stream->seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+        if (!stream->good()) return false;
+        std::vector<char> buf(std::min<std::size_t>(length, 65536));
+        std::size_t remaining = length;
+        while (remaining > 0) {
+          const std::size_t want = std::min(remaining, buf.size());
+          stream->read(buf.data(), static_cast<std::streamsize>(want));
+          const auto got = static_cast<std::size_t>(stream->gcount());
+          if (got == 0) return false;
+          if (!sink.write(buf.data(), got)) return false;
+          remaining -= got;
+        }
+        return true;
+      });
+  return true;
 }
 
 std::string b64_encode(const uint8_t* data, std::size_t len) {
@@ -2507,6 +2568,20 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
     }
   });
 
+  svr.Get("/v1/autobrane/pack", [this, pinned_model_key](const httplib::Request& req,
+                                                         httplib::Response& res) {
+    const std::string target = resolve_target_model(req, json::object(), pinned_model_key);
+    const auto prof = coord_.model_profile(target);
+    if (!prof || prof->autobrane_pack_path.empty() ||
+        !serve_xbrn_binary_file(prof->autobrane_pack_path, res)) {
+      res.status = 404;
+      res.set_content(
+          json({{"ok", false}, {"error", "Autobrane pack not available for model " + target}})
+              .dump(-1, ' ', false, json::error_handler_t::replace),
+          "application/json");
+    }
+  });
+
   svr.Get("/v1/autobrane/jobs", [this](const httplib::Request&, httplib::Response& res) {
     json arr = json::array();
     for (const auto& j : xeno_.list_autobrane_build_jobs()) {
@@ -3029,6 +3104,25 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       });
     }
     res.set_content(json({{"ok", true}, {"bundles", std::move(arr)}}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+  });
+
+  svr.Get("/v1/xenobrane/bundle", [this](const httplib::Request& req, httplib::Response& res) {
+    std::string bundle_id;
+    if (req.has_param("id")) bundle_id = req.get_param_value("id");
+    else if (req.has_param("bundle_id")) bundle_id = req.get_param_value("bundle_id");
+    for (const auto& b : xeno_.list_bundles()) {
+      if (bundle_id.empty() || b.bundle_id == bundle_id || b.name == bundle_id) {
+        if (serve_xbrn_binary_file(b.path, res)) {
+          return;
+        }
+        break;
+      }
+    }
+    res.status = 404;
+    res.set_content(
+        json({{"ok", false}, {"error", "Xenobrane bundle not found: " + bundle_id}})
+            .dump(-1, ' ', false, json::error_handler_t::replace),
+        "application/json");
   });
 
   svr.Post("/v1/xenobrane/build", [this](const httplib::Request& req, httplib::Response& res) {

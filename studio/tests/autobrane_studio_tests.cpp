@@ -11,6 +11,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QScopeGuard>
+#include <QStandardPaths>
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QTcpServer>
@@ -545,6 +546,9 @@ private slots:
     }
 
     void cascadePreviewLiveTapsAndGlobalSocketRouting() {
+#ifdef Q_OS_MACOS
+        QSKIP("Darwin AF_UNIX SOCK_DGRAM maxdgram defaults to 2 KiB; macOS Studio streams ITAP/ITOK over HTTP /v1/taps/stream");
+#endif
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const QString sockPath = tmp.filePath(QStringLiteral("test-autobrane-taps.sock"));
@@ -1160,6 +1164,12 @@ private slots:
     }
 
     void offscreenQmlLoadsZeroWarningsAndGrabsScreenshots() {
+        const QByteArray prevOffscreen = qgetenv("AUTOBRANE_OFFSCREEN_TEST");
+        qputenv("AUTOBRANE_OFFSCREEN_TEST", "1");
+        const auto restoreOffscreen = qScopeGuard([prevOffscreen]() {
+            if (prevOffscreen.isEmpty()) qunsetenv("AUTOBRANE_OFFSCREEN_TEST");
+            else qputenv("AUTOBRANE_OFFSCREEN_TEST", prevOffscreen);
+        });
         QQuickStyle::setStyle(QStringLiteral("Material"));
 
         qmlRegisterType<TapScopeItem>("Autobrane", 1, 0, "TapScopeItem");
@@ -2985,8 +2995,12 @@ private slots:
 
         EngineClient ec;
         ec.setApiBaseUrl(QStringLiteral("http://127.0.0.1:8010"));
-#ifndef Q_OS_MAC
+#ifdef Q_OS_MACOS
+        QCOMPARE(ec.tapStreamUrl(), QStringLiteral("http://127.0.0.1:8010/v1/taps/stream?fps=30"));
+        QCOMPARE(ec.localServerControl(), false);
+#else
         QVERIFY(ec.tapStreamUrl().isEmpty());
+        QCOMPARE(ec.localServerControl(), true);
         ec.setTapSocketPath({});
         QCOMPARE(ec.tapStreamUrl(), QStringLiteral("http://127.0.0.1:8010/v1/taps/stream?fps=30"));
         ec.setTapSocketPath(QStringLiteral("/tmp/autobrane-taps.sock"));
@@ -2994,6 +3008,7 @@ private slots:
 #endif
         ec.setApiBaseUrl(QStringLiteral("http://example.invalid:8010"));
         QCOMPARE(ec.tapStreamUrl(), QStringLiteral("http://example.invalid:8010/v1/taps/stream?fps=30"));
+        QCOMPARE(ec.localServerControl(), false);
 
         // 2. TapScopeItem::streamUrl parses chunked [u32_le len][ITAP] + [u32_le len][ITOK] over HTTP
         QTcpServer srv;
@@ -3045,7 +3060,8 @@ private slots:
         const std::int32_t tids[2] = {42, 43};
         itokPkt.append(reinterpret_cast<const char *>(tids), sizeof(tids));
 
-        const QByteArray body = frameBytes(itapPkt) + frameBytes(itokPkt);
+        const QByteArray zeroKeepalive(4, '\0');
+        const QByteArray body = zeroKeepalive + frameBytes(itapPkt) + zeroKeepalive + frameBytes(itokPkt) + zeroKeepalive;
         QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
             QTcpSocket *sock = srv.nextPendingConnection();
             QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, body]() {
@@ -3166,6 +3182,90 @@ private slots:
         QCOMPARE(dh[4].inThinking, true);   // 502 updated by trailing ITAP inThinking=true!
         QCOMPARE(thinkScope.inThinkingPhase(), true);
         thinkScope.setStreamUrl({});
+
+        // 5. Remote Autobrane pack auto-fetch via HTTP GET /v1/autobrane/pack?model=...
+        //    when the server-reported pack path does not exist on the client filesystem.
+        QByteArray miniPack;
+        {
+            const int C = 2, K = 8, T = 2, H = 4;
+            QJsonObject meta{
+                {QStringLiteral("fam_tag"), QStringLiteral("Remote Test Pack")},
+                {QStringLiteral("mode"), QStringLiteral("Live Plato's Key")},
+                {QStringLiteral("tap_labels"), QJsonArray{QStringLiteral("L0"), QStringLiteral("Final")}},
+                {QStringLiteral("domains"),
+                 QJsonArray{QJsonObject{{QStringLiteral("n"), QStringLiteral("Test")},
+                                        {QStringLiteral("c"), QStringLiteral("#38BDF8")},
+                                        {QStringLiteral("lon"), 0.0},
+                                        {QStringLiteral("lat"), 0.0}}}},
+                {QStringLiteral("concepts"),
+                 QJsonArray{QJsonObject{{QStringLiteral("n"), QStringLiteral("Alpha")}, {QStringLiteral("d"), 0}},
+                            QJsonObject{{QStringLiteral("n"), QStringLiteral("Beta")}, {QStringLiteral("d"), 0}}}},
+            };
+            const QByteArray metaBytes = QJsonDocument(meta).toJson(QJsonDocument::Compact);
+            const quint32 hdr[7] = {1u, quint32(C), quint32(K), quint32(T), quint32(H), 1u,
+                                    quint32(metaBytes.size())};
+            miniPack.append("XBRN", 4);
+            miniPack.append(reinterpret_cast<const char *>(hdr), sizeof(hdr));
+            std::vector<qint32> blocks(T, 1);
+            miniPack.append(reinterpret_cast<const char *>(blocks.data()), int(blocks.size() * 4));
+            std::vector<float> pcos(T, 0.92f);
+            miniPack.append(reinterpret_cast<const char *>(pcos.data()), int(pcos.size() * 4));
+            std::vector<float> lon = {-0.3f, 0.3f};
+            std::vector<float> lat = {0.1f, -0.1f};
+            std::vector<float> can = {0.5f, 0.5f};
+            std::vector<float> u(C * K, 0.f);
+            u[0] = 1.f;
+            u[K + 1] = 1.f;
+            std::vector<float> muX(T * H, 0.f);
+            std::vector<float> wPk(T * H * K, 0.f);
+            for (int t = 0; t < T; ++t) {
+                for (int i = 0; i < H; ++i) wPk[(t * H + i) * K + i] = 1.f;
+            }
+            std::vector<float> muT(T * K, 0.f);
+            auto appF = [&](const std::vector<float> &v) {
+                miniPack.append(reinterpret_cast<const char *>(v.data()), int(v.size() * sizeof(float)));
+            };
+            appF(lon);
+            appF(lat);
+            appF(can);
+            appF(u);
+            appF(muX);
+            appF(wPk);
+            appF(muT);
+            miniPack.append(metaBytes);
+        }
+
+        QTcpServer packSrv;
+        QVERIFY(packSrv.listen(QHostAddress::LocalHost, 0));
+        QObject::connect(&packSrv, &QTcpServer::newConnection, &packSrv, [&]() {
+            QTcpSocket *sock = packSrv.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, miniPack]() {
+                if (sock->property("sent").toBool()) return;
+                sock->setProperty("sent", true);
+                const QByteArray resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: application/octet-stream\r\n"
+                    "Content-Length: " + QByteArray::number(miniPack.size()) + "\r\n"
+                    "Connection: close\r\n\r\n" + miniPack;
+                sock->write(resp);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+        });
+
+        AutobraneFlightItem remoteFlight;
+        remoteFlight.setModelKey(QStringLiteral("remote_test_model"));
+        remoteFlight.setApiBaseUrl(QStringLiteral("http://127.0.0.1:%1").arg(packSrv.serverPort()));
+        const QString fakeRemoteName = QStringLiteral("test_remote_pack_%1.bin").arg(packSrv.serverPort());
+        const QString cachedCopy =
+            QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation))
+                .filePath(QStringLiteral("remote_packs/remote_test_model_") + fakeRemoteName);
+        QFile::remove(cachedCopy);
+        const auto cleanCachedPack = qScopeGuard([cachedCopy]() { QFile::remove(cachedCopy); });
+        remoteFlight.setPackPath(QStringLiteral("/nonexistent/remote/") + fakeRemoteName);
+        QTRY_VERIFY_WITH_TIMEOUT(remoteFlight.loaded() && !remoteFlight.isPreviewAtlas(), 3000);
+        QCOMPARE(remoteFlight.conceptCount(), 2);
+        QCOMPARE(remoteFlight.packKDim(), 8);
     }
 
 private:

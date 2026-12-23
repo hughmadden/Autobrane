@@ -2,7 +2,7 @@
 // Xenobrane cross-model alignment, and mechanistic interpretability.
 
 #include <QCommandLineParser>
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include <QApplication>
 #else
 #include <QGuiApplication>
@@ -29,7 +29,7 @@
 #include "xenobrane_studio.h"
 
 int main(int argc, char *argv[]) {
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     QApplication app(argc, argv);
 #else
     QGuiApplication app(argc, argv);
@@ -38,7 +38,7 @@ int main(int argc, char *argv[]) {
     app.setApplicationDisplayName(QStringLiteral("Autobrane"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
     // Matches the window to autobrane.desktop, so the compositor (Wayland app_id)
     // and the Omarchy launcher pick up the installed flying-carpet brane icon.
     app.setDesktopFileName(QStringLiteral("autobrane"));

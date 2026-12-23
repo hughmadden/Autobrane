@@ -69,6 +69,7 @@ Older cached bundles can have ordinal tap indices where physical layer numbers a
 ```sh
 brew install qt
 ./bin/build-macos.sh --clean   # builds ./build/Autobrane.app (add --dmg for a distributable DMG)
+./bin/test                     # builds & runs offscreen Qt6 Studio unit tests
 ```
 
 Connect to a remote or co-located `autobrane-serve` instance (tunnel over SSH when `autobrane-serve` is bound to `127.0.0.1:8010`):

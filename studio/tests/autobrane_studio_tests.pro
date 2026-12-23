@@ -1,6 +1,7 @@
 QT += core gui qml quick quickcontrols2 network svg testlib
 macx {
     QT += widgets
+    CONFIG -= app_bundle
 } else {
     QT += dbus
 }

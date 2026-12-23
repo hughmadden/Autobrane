@@ -83,6 +83,7 @@ CUDA_VISIBLE_DEVICES="" AUTOBRANE_FLARE_URL=http://127.0.0.1:8000 \
 | Branch steering (`sustained` / `impulse`) | `branch_steer` | `POST /admin/observatory/branch_steer` |
 | Hot-loaded PEFT LoRA slots & live scale | `/v1/lora`, `/v1/lora/load`, `/v1/lora/scale`, `/v1/lora/unload` | `GET/POST /admin/loras`, `PATCH/DELETE /admin/loras/{name}` |
 | Zero-tax live `ITAP`/`ITOK` oscilloscope stream | `GET /v1/taps/stream?fps=30` | `GET /admin/observatory/taps/stream` |
+| Remote Autobrane pack & Xenobrane bundle fetch | `GET /v1/autobrane/pack?model=<id>`, `GET /v1/xenobrane/bundle?id=<id>` | Served directly from `autobrane-serve` data dir & cached locally by Studio |
 
 ### Zero-Tax Live Tap Relay
 `FlareBackend` only connects to Flare's `/admin/observatory/taps/stream` while at least one Studio `/v1/taps/stream` subscriber (or local `AF_UNIX` listener during generation) is active. When the last viewer disconnects, `autobrane-serve` immediately closes the upstream stream so Flare disables `obs_tap_enable` and restores zero-overhead production serving.

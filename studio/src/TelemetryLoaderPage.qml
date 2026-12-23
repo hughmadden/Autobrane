@@ -270,7 +270,9 @@ Item {
                                 Text {
                                     text: engine.primaryGpuName.length > 0
                                           ? qsTr("Primary GPU · %1").arg(engine.primaryGpuName)
-                                          : qsTr("Primary GPU · Awaiting /v1/hardware")
+                                          : (engine.connected
+                                             ? qsTr("Local GPU · 0 B (Remote / CPU sidecar)")
+                                             : qsTr("Primary GPU · Awaiting /v1/hardware"))
                                     font.pixelSize: 13; color: theme.textPrimary
                                     Layout.fillWidth: true; elide: Text.ElideRight
                                 }
@@ -411,12 +413,13 @@ Item {
                             StudioButton {
                                 Layout.fillWidth: true
                                 text: engine.serverBusy ? qsTr("Switching…")
-                                    : !engine.connected ? qsTr("Start without loading weights")
+                                    : !engine.connected ? (engine.localServerControl ? qsTr("Start without loading weights") : qsTr("Reconnect"))
                                     : root.isLoaded ? qsTr("Reload model") : qsTr("Load model")
                                 enabled: !engine.serverBusy
                                 accent: root.accentCol
                                 active: true
-                                onClicked: engine.connected ? engine.swapModel(root.modelId) : engine.startServerUnloaded()
+                                onClicked: engine.connected ? engine.swapModel(root.modelId)
+                                           : (engine.localServerControl ? engine.startServerUnloaded() : engine.refreshAll())
                             }
                             StudioButton {
                                 visible: engine.connected
@@ -425,7 +428,7 @@ Item {
                                 onClicked: engine.unloadAll()
                             }
                             StudioButton {
-                                visible: engine.connected
+                                visible: engine.connected && engine.localServerControl
                                 enabled: !engine.serverBusy
                                 text: qsTr("Restart")
                                 onClicked: engine.restartServer("")

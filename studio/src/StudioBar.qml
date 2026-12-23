@@ -170,6 +170,7 @@ Rectangle {
         }
         StudioButton {
             objectName: "serverControl"
+            visible: engine.localServerControl
             enabled: !engine.serverBusy
             primary: !engine.connected
             accent: bar.accent

@@ -1,6 +1,6 @@
 #include "portalfilepicker.h"
 
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 #include <QDir>
 #include <QFileDialog>
 #include <QStandardPaths>

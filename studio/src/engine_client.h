@@ -15,6 +15,7 @@
 class EngineClient : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString apiBaseUrl READ apiBaseUrl WRITE setApiBaseUrl NOTIFY apiBaseUrlChanged)
+    Q_PROPERTY(bool localServerControl READ localServerControl NOTIFY apiBaseUrlChanged)
     Q_PROPERTY(QString tapSocketPath READ tapSocketPath WRITE setTapSocketPath NOTIFY tapSocketPathChanged)
     Q_PROPERTY(QString tapStreamUrl READ tapStreamUrl NOTIFY tapStreamUrlChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY statusChanged)
@@ -137,6 +138,7 @@ public:
 
     QString apiBaseUrl() const { return m_apiBaseUrl; }
     void setApiBaseUrl(const QString &url);
+    bool localServerControl() const;
 
     QString tapSocketPath() const { return m_tapSocketPath; }
     void setTapSocketPath(const QString &path);
@@ -565,7 +567,7 @@ private:
     bool m_autoThinkProbeBusy = false;
     QVariantMap m_decisionResult;
     QString m_apiBaseUrl = QStringLiteral("http://127.0.0.1:8010");
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     QString m_tapSocketPath;
 #else
     QString m_tapSocketPath = QStringLiteral("/tmp/autobrane-taps.sock");

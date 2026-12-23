@@ -2,7 +2,7 @@
 
 #include "filepicker.h"
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
 #include <QDBusObjectPath>
 #include <QVariantMap>
 #endif
@@ -19,7 +19,7 @@ public:
     void openFile(const QString &title, const QString &tag = {}) override;
     void savePng(const QString &title, const QString &suggestedName) override;
 
-#ifndef Q_OS_MAC
+#ifndef Q_OS_MACOS
 private slots:
     void onPortalResponse(uint response, const QVariantMap &results);
 

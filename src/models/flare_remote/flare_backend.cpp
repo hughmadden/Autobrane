@@ -877,7 +877,11 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
       const std::size_t end = std::min(total_p, start + chunk_sz);
       const std::size_t n_chunk = end - start;
 
+      std::vector<std::string> chunk_prompts(
+          req.prompts.begin() + static_cast<std::ptrdiff_t>(start),
+          req.prompts.begin() + static_cast<std::ptrdiff_t>(end));
       json payload = {
+          {"prompts", std::move(chunk_prompts)},
           {"layers", layers},
           {"pool", pool},
           {"readout", readout},
@@ -885,21 +889,6 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
           {"suppress_steering", false},
       };
       append_active_lora_obs_params(payload);
-
-      std::vector<std::vector<int32_t>> chunk_token_lists;
-      if (all_tokens) {
-        chunk_token_lists.reserve(n_chunk);
-        for (std::size_t i = start; i < end; ++i) {
-          auto ids = tokenize_remote_locked(req.prompts[i], /*add_bos=*/true, /*parse_special=*/true);
-          if (ids.empty() && bos_id_ >= 0) ids.push_back(bos_id_);
-          chunk_token_lists.push_back(std::move(ids));
-        }
-        payload["token_id_lists"] = chunk_token_lists;
-      } else {
-        std::vector<std::string> chunk_prompts(req.prompts.begin() + static_cast<std::ptrdiff_t>(start),
-                                               req.prompts.begin() + static_cast<std::ptrdiff_t>(end));
-        payload["prompts"] = std::move(chunk_prompts);
-      }
 
       const auto raw = http_.post_json_raw(hc.admin_url + "/admin/observatory/extract", payload,
                                            600, req.cancel);
@@ -925,44 +914,74 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
         for (int tc : token_counts) batch.item_token_counts.push_back(tc);
         batch.num_items += static_cast<int>(n_chunk);
       } else {
-        // Flare emits per prompt `[num_layers, win_len, hidden_dim]` (layer-major);
-        // Autobrane ResidualBatch expects `[sum(win_len), num_layers, hidden_dim]` (token-major).
+        // Flare emits token-major `[T, num_layers, hidden_dim]` directly (matching ResidualBatch).
+        // Retain an explicit `"layout": "layer_major"` transpose fallback for backwards compatibility.
         const std::size_t K = layers.size();
-        std::size_t f_off = 0;
-        std::vector<int32_t> chunk_new_tids;
-        for (std::size_t ci = 0; ci < n_chunk; ++ci) {
-          const int win_len = (ci < token_counts.size()) ? token_counts[ci] : 0;
-          batch.item_token_counts.push_back(win_len);
-          const std::size_t prompt_floats = K * static_cast<std::size_t>(win_len) * static_cast<std::size_t>(H);
-          if (f_off + prompt_floats > f32_count) {
-            throw std::runtime_error("Flare all_tokens extract payload out of bounds");
-          }
-          const std::size_t old_size = batch.data.size();
-          batch.data.resize(old_size + prompt_floats);
-          float* dst = batch.data.data() + old_size;
-          for (int t = 0; t < win_len; ++t) {
-            const int32_t tid =
-                (ci < chunk_token_lists.size() && static_cast<std::size_t>(t) < chunk_token_lists[ci].size())
-                    ? chunk_token_lists[ci][static_cast<std::size_t>(t)]
-                    : 0;
-            batch.token_ids.push_back(tid);
-            chunk_new_tids.push_back(tid);
-            for (std::size_t li = 0; li < K; ++li) {
-              const float* src_row =
-                  fptr + f_off +
-                  (li * static_cast<std::size_t>(win_len) + static_cast<std::size_t>(t)) *
-                      static_cast<std::size_t>(H);
-              float* dst_row =
-                  dst + (static_cast<std::size_t>(t) * K + li) * static_cast<std::size_t>(H);
-              std::memcpy(dst_row, src_row, static_cast<std::size_t>(H) * sizeof(float));
-            }
-          }
-          f_off += prompt_floats;
-          batch.num_items += win_len;
+        const bool layer_major =
+            (fb.header.value("layout", std::string("token_major")) == "layer_major");
+        std::size_t total_chunk_tokens = 0;
+        for (int tc : token_counts) {
+          const int w = std::max(0, tc);
+          batch.item_token_counts.push_back(w);
+          total_chunk_tokens += static_cast<std::size_t>(w);
         }
-        prefetch_token_texts_locked(chunk_new_tids);
-        for (int32_t tid : chunk_new_tids) {
-          batch.token_texts.push_back(decode_token_cached_locked(tid));
+        const std::size_t expected_floats =
+            total_chunk_tokens * K * static_cast<std::size_t>(H);
+        if (f32_count < expected_floats) {
+          throw std::runtime_error("Flare all_tokens extract payload out of bounds");
+        }
+
+        if (!layer_major) {
+          batch.data.insert(batch.data.end(), fptr, fptr + expected_floats);
+        } else {
+          std::size_t f_off = 0;
+          const std::size_t old_size = batch.data.size();
+          batch.data.resize(old_size + expected_floats);
+          float* dst_base = batch.data.data() + old_size;
+          std::size_t tok_off = 0;
+          for (int tc : token_counts) {
+            const int win_len = std::max(0, tc);
+            const std::size_t prompt_floats =
+                K * static_cast<std::size_t>(win_len) * static_cast<std::size_t>(H);
+            for (int t = 0; t < win_len; ++t) {
+              for (std::size_t li = 0; li < K; ++li) {
+                const float* src_row =
+                    fptr + f_off +
+                    (li * static_cast<std::size_t>(win_len) + static_cast<std::size_t>(t)) *
+                        static_cast<std::size_t>(H);
+                float* dst_row =
+                    dst_base +
+                    ((tok_off + static_cast<std::size_t>(t)) * K + li) *
+                        static_cast<std::size_t>(H);
+                std::memcpy(dst_row, src_row, static_cast<std::size_t>(H) * sizeof(float));
+              }
+            }
+            f_off += prompt_floats;
+            tok_off += static_cast<std::size_t>(win_len);
+          }
+        }
+        batch.num_items += static_cast<int>(total_chunk_tokens);
+
+        std::vector<int32_t> hdr_tids;
+        if (fb.header.contains("token_ids") && fb.header["token_ids"].is_array()) {
+          hdr_tids = fb.header["token_ids"].get<std::vector<int32_t>>();
+        } else {
+          hdr_tids.assign(total_chunk_tokens, 0);
+        }
+        batch.token_ids.insert(batch.token_ids.end(), hdr_tids.begin(), hdr_tids.end());
+
+        if (fb.header.contains("token_texts") && fb.header["token_texts"].is_array() &&
+            fb.header["token_texts"].size() == hdr_tids.size()) {
+          const auto hdr_texts = fb.header["token_texts"].get<std::vector<std::string>>();
+          batch.token_texts.insert(batch.token_texts.end(), hdr_texts.begin(), hdr_texts.end());
+          for (std::size_t i = 0; i < hdr_tids.size(); ++i) {
+            cache_token_piece(hdr_tids[i], hdr_texts[i]);
+          }
+        } else {
+          prefetch_token_texts_locked(hdr_tids);
+          for (int32_t tid : hdr_tids) {
+            batch.token_texts.push_back(decode_token_cached_locked(tid));
+          }
         }
       }
 
@@ -1195,7 +1214,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     const int H = hidden_dim_;
     const int V = vocab_size_;
     const int T = static_cast<int>(ids.size());
-    const int max_pos = std::clamp(req.max_positions, 1, std::min(T, probe_max_tokens_));
+    const int max_pos = std::clamp(req.max_positions, 1, T);
     const int pos_start = T - max_pos;
 
     std::vector<int> layers = req.layers;
@@ -1235,6 +1254,8 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
         http_.post_json_raw(hc.admin_url + "/admin/observatory/extract", ext_payload, 300);
     const auto fb = flare::parse_framed_binary(raw.body);
     const std::size_t K_ext = ext_layers.size();
+    const bool layer_major =
+        (fb.header.value("layout", std::string("token_major")) == "layer_major");
     const std::size_t total_vecs = K_ext * static_cast<std::size_t>(max_pos);
     const std::size_t need_f32 = total_vecs * static_cast<std::size_t>(H);
     if (fb.payload.size() < need_f32 * sizeof(float)) {
@@ -1242,19 +1263,36 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     }
     const auto* fptr = reinterpret_cast<const float*>(fb.payload.data());
 
-    // Batch-project all [K_ext * max_pos, H] vectors through /project_logits in <= 64-row chunks.
+    // Prime token text cache from extract header_json when Flare supplies token_ids/token_texts.
+    if (fb.header.contains("token_ids") && fb.header["token_ids"].is_array() &&
+        fb.header.contains("token_texts") && fb.header["token_texts"].is_array()) {
+      const auto& tids_j = fb.header["token_ids"];
+      const auto& txts_j = fb.header["token_texts"];
+      const std::size_t n = std::min(tids_j.size(), txts_j.size());
+      for (std::size_t i = 0; i < n; ++i) {
+        if (tids_j[i].is_number_integer() && txts_j[i].is_string()) {
+          cache_token_piece(tids_j[i].get<int32_t>(), txts_j[i].get<std::string>());
+        }
+      }
+    }
+
+    // Batch-project all [max_pos * K_ext, H] vectors through /project_logits in <= 64-row chunks.
     const auto all_logits = project_residuals_to_logits_locked(
         std::span<const float>(fptr, need_f32), static_cast<int>(total_vecs));
     if (all_logits.size() < total_vecs * static_cast<std::size_t>(V)) {
       throw std::runtime_error("Flare logit_lens project_logits returned incomplete logits");
     }
 
+    auto vec_row_idx = [&](std::size_t li, int pi) -> std::size_t {
+      return layer_major
+                 ? (li * static_cast<std::size_t>(max_pos) + static_cast<std::size_t>(pi))
+                 : (static_cast<std::size_t>(pi) * K_ext + li);
+    };
+
     // Compute final-layer softmax probabilities for each position.
     std::vector<std::vector<float>> final_probs(static_cast<std::size_t>(max_pos));
     for (int pi = 0; pi < max_pos; ++pi) {
-      const std::size_t row_idx =
-          static_cast<std::size_t>(final_ext_idx) * static_cast<std::size_t>(max_pos) +
-          static_cast<std::size_t>(pi);
+      const std::size_t row_idx = vec_row_idx(static_cast<std::size_t>(final_ext_idx), pi);
       final_probs[static_cast<std::size_t>(pi)] = softmax_f32(
           std::span<const float>(all_logits.data() + row_idx * static_cast<std::size_t>(V), V));
     }
@@ -1281,8 +1319,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     auto noop_dec = [](int32_t) { return std::string{}; };
     for (std::size_t li = 0; li < layers.size(); ++li) {
       for (int pi = 0; pi < max_pos; ++pi) {
-        const std::size_t row_idx =
-            li * static_cast<std::size_t>(max_pos) + static_cast<std::size_t>(pi);
+        const std::size_t row_idx = vec_row_idx(li, pi);
         const std::span<const float> row_logits(
             all_logits.data() + row_idx * static_cast<std::size_t>(V), V);
         auto cell = analyze_logit_lens_cell(

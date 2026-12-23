@@ -92,9 +92,9 @@ std::vector<uint8_t> make_itap_packet(TapPhase phase, int num_taps, int hidden_d
   hdr.seq = seq;
   hdr.token_id = token_id;
   hdr.pos = pos;
-  hdr.spec_accepted = 1;
-  hdr.spec_width = 2;
-  hdr.reserved = pack_tap_meta(0.7f, false, 1.0f);
+  hdr.spec_accepted = 1;  // accepted draft count (emitted - 1)
+  hdr.spec_width = 2;     // lane.tokens - 1
+  hdr.reserved = pack_tap_meta(0.7f, false, 0.0f);
   hdr.timestamp_us = 1000ULL + seq * 100ULL;
 
   const std::size_t elems =
@@ -176,9 +176,12 @@ class MockFlareServer {
   }
 
   // Observable state for assertions
+  std::atomic<bool> vision_enabled{true};
+  std::atomic<bool> speculative_enabled{false};
   std::atomic<int> active_tap_streams{0};
   std::atomic<int> total_tap_stream_opens{0};
   std::atomic<int> extract_calls{0};
+  std::atomic<int> detokenize_calls{0};
   std::atomic<int> project_calls{0};
   std::atomic<int> decisions_calls{0};
   std::atomic<int> decisions_null_calls{0};
@@ -295,6 +298,8 @@ class MockFlareServer {
           {"probe_max_tokens", 64},
           {"logprob_token_id_capacity", 16},
           {"scored_prefill_enabled", true},
+          {"vision_enabled", vision_enabled.load()},
+          {"speculative_enabled", speculative_enabled.load()},
           {"max_sequence_tokens", 131072},
           {"request_capacity", 16},
           {"tap_subscribers", active_tap_streams.load()},
@@ -402,6 +407,7 @@ class MockFlareServer {
 
     svr_.Post("/admin/observatory/detokenize",
               [this](const httplib::Request& req, httplib::Response& res) {
+                ++detokenize_calls;
                 const json body = json::parse(req.body);
                 const auto ids = body.at("token_ids").get<std::vector<int32_t>>();
                 const bool per_token = body.value("per_token", false);
@@ -490,23 +496,36 @@ class MockFlareServer {
                   }
                 }
 
-                // Follow Flare's exact post_extract loop order:
-                // for each prompt -> for each layer -> [win_len, H] (all_tokens) or [H] (pooled)
+                // Follow Flare observatory post_extract wire layout:
+                // - pool == "all_tokens": token-major `[T, num_layers, hidden_dim]` with
+                //   `token_ids` and `token_texts` populated in header_json!
+                // - pooled modes: `[num_prompts, num_layers, hidden_dim]`.
                 std::vector<int> token_counts;
+                std::vector<int32_t> all_tids;
+                std::vector<std::string> all_texts;
                 std::vector<float> out;
                 for (std::size_t pi = 0; pi < lists.size(); ++pi) {
                   const int win_len =
                       std::max(1, static_cast<int>(lists[pi].size()) - pos_start);
                   token_counts.push_back(win_len);
-                  for (int l : layers) {
-                    if (pool == "all_tokens") {
-                      for (int t = 0; t < win_len; ++t) {
+                  if (pool == "all_tokens") {
+                    for (int t = 0; t < win_len; ++t) {
+                      const int32_t tid = lists[pi][static_cast<std::size_t>(pos_start + t)];
+                      all_tids.push_back(tid);
+                      all_texts.push_back(
+                          (tid >= 0 && tid < kV) ? id_to_tok_[static_cast<std::size_t>(tid)] : "?");
+                      for (int l : layers) {
+                        const int peak_d = (l + t) % kH;
                         for (int d = 0; d < kH; ++d) {
-                          // Unique deterministic tag encoding (layer, token, dim) to verify transpose!
-                          out.push_back(static_cast<float>(l * 100 + t * 10 + d));
+                          // Unique deterministic tag + clear peak at dim `(l + t) % kH`
+                          // so LogitLens proves exact token-major (not transposed) indexing!
+                          const float base_tag = static_cast<float>(l * 100 + t * 10 + d);
+                          out.push_back((d == peak_d) ? (base_tag + 5000.0f) : base_tag);
                         }
                       }
-                    } else {
+                    }
+                  } else {
+                    for (int l : layers) {
                       for (int d = 0; d < kH; ++d) {
                         out.push_back(static_cast<float>(pi * 100 + l * 10 + d) * 0.1f);
                       }
@@ -514,7 +533,7 @@ class MockFlareServer {
                   }
                 }
 
-                const json hdr = {
+                json hdr = {
                     {"num_prompts", lists.size()},
                     {"layers", layers},
                     {"pool", pool},
@@ -523,6 +542,10 @@ class MockFlareServer {
                     {"token_counts", token_counts},
                     {"f32_count", out.size()},
                 };
+                if (pool == "all_tokens") {
+                  hdr["token_ids"] = all_tids;
+                  hdr["token_texts"] = all_texts;
+                }
                 res.set_content(build_framed_binary(hdr, out), "application/octet-stream");
               });
 
@@ -908,7 +931,14 @@ void test_1_lifecycle_and_registry(MockFlareServer& mock) {
   assert(mi.tap_labels == std::vector<std::string>({"L1", "L3", "L5", "Final"}));
   assert((mi.caps & kCapLora) != 0);
   assert((mi.caps & kCapVision) != 0);
+  assert((mi.caps & kCapSpeculative) == 0);  // Mirrors mock.speculative_enabled == false
   assert((mi.caps & kCapJacobianLens) != 0);
+
+  // Verify speculative_enabled=true toggles kCapSpeculative on reload
+  mock.speculative_enabled.store(true);
+  backend->unload();
+  backend->load(prof, hw);
+  assert((backend->info().caps & kCapSpeculative) != 0);
 
   const auto tel = backend->telemetry();
   assert(tel.loaded);
@@ -1049,8 +1079,9 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     assert(threw);
   }
 
-  // 4b. extract_residuals with pool == "all_tokens" (verifies [L, T, H] -> [T, L, H] transpose!)
+  // 4b. extract_residuals with pool == "all_tokens" (token-major `[T, L, H]` + header token_texts, 0 extra detokenize RPCs!)
   {
+    const int detok_before = mock.detokenize_calls.load();
     ResidualExtractReq er;
     er.prompts = {"hello world cat"};
     er.layers = {2, 5};
@@ -1061,6 +1092,7 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     assert(batch.token_ids.size() == 4);
     assert(batch.token_texts.size() == 4);
     assert(batch.token_texts[1] == "hello" && batch.token_texts[3] == "cat");
+    assert(mock.detokenize_calls.load() == detok_before);  // Zero extra /detokenize RPCs!
     // For token t=2, layer index li=1 (layer=5), dim d=3: expected tag 5*100 + 2*10 + 3 = 523
     const float got =
         batch.data[(2u * 2u + 1u) * MockFlareServer::kH + 3u];
@@ -1118,18 +1150,27 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     assert(res.token_ids == std::vector<int32_t>({29, 31}));
   }
 
-  // 4f. run_logit_lens
+  // 4f. run_logit_lens (verify exact token-major `(layer, pos)` cell alignment, not transposed!)
   {
     LogitLensReq lr;
-    lr.prompt.raw_text = "hello world";
+    lr.prompt.raw_text = "hello world cat";
     lr.layers = {1, 4, 7};
     lr.top_k = 4;
     lr.max_positions = 4;
     const auto res = backend->run_logit_lens(lr);
     assert(res.layers == std::vector<int>({1, 4, 7}));
+    assert(res.prompt_token_ids.size() == 4);
     assert(res.cells.size() == 3u * res.prompt_token_ids.size());
-    assert(!res.cells.front().top_k.empty());
-    assert(!res.cells.front().top_k.front().text.empty());
+    for (std::size_t li = 0; li < res.layers.size(); ++li) {
+      for (int pi = 0; pi < 4; ++pi) {
+        const auto& cell = res.cells[li * 4u + static_cast<std::size_t>(pi)];
+        assert(cell.layer == res.layers[li] && cell.pos == pi);
+        assert(!cell.top_k.empty() && !cell.top_k.front().text.empty());
+        // Mock places +5000 peak at dim `(layer + t) % kH`, so top-1 token MUST equal `(layer + pi) % kH`!
+        const int expected_top_tid = (res.layers[li] + pi) % MockFlareServer::kH;
+        assert(cell.top_k.front().token_id == expected_top_tid);
+      }
+    }
   }
 
   // 4g. run_jacobian_lens — ALL 4 modes on CPU Jacobi fallback!
@@ -1392,12 +1433,12 @@ void test_6_and_7_server_tap_relay_and_pmi_invalidation(MockFlareServer& mock,
   }
   assert(opened);
 
-  // Push rapid burst: 8 Decode ITAPs + 2 ITOK + 1 Idle ITAP
+  // Push rapid burst matching Flare observatory wire order: ITOK precedes ITAP (with end_pos), then Idle
+  mock.push_tap_packet(make_itok_packet(TapPhase::Decode, 2, {27, 28}));
   for (uint32_t s = 1; s <= 8; ++s) {
     mock.push_tap_packet(
         make_itap_packet(TapPhase::Decode, 4, MockFlareServer::kH, s, 27, static_cast<int32_t>(s)));
   }
-  mock.push_tap_packet(make_itok_packet(TapPhase::Decode, 8, {27, 28}));
   mock.push_tap_packet(make_itok_packet(TapPhase::Decode, 9, {29}));
   mock.push_tap_packet(make_itap_packet(TapPhase::Idle, 4, MockFlareServer::kH, 9, -1, 9));
 

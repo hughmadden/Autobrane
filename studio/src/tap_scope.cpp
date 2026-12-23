@@ -15,6 +15,7 @@
 #include <QUrl>
 #include <QWheelEvent>
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -793,8 +794,12 @@ void TapScopeItem::bindSocket() {
     if (p.size() >= static_cast<int>(sizeof(sockaddr_un::sun_path))) return;
 
     ::unlink(p.constData());
-    m_fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    m_fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
     if (m_fd < 0) return;
+    if (const int flags = ::fcntl(m_fd, F_GETFL, 0); flags >= 0) {
+        (void)::fcntl(m_fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    (void)::fcntl(m_fd, F_SETFD, FD_CLOEXEC);
 
     int rcvbuf = 2 << 20;
     ::setsockopt(m_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));

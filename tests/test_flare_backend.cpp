@@ -1291,18 +1291,24 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     assert(tc.causal_matrix[3 * 4 + 0] > 0.0f);
     assert(tc.causal_matrix[0 * 4 + 3] == 0.0f);
 
-    // ConceptLogit
+    // ConceptLogit (unit L2-normalization invariant across unnormalized probe scales)
     jr.mode = JacobianMode::ConceptLogit;
     SteeringSpec probe;
     probe.slug = "dim0";
     probe.label = "Dim0";
     probe.direction.assign(MockFlareServer::kH, 0.0f);
     probe.direction[0] = 1.0f;
-    jr.probe_directions = {probe};
+    SteeringSpec probe_scaled = probe;
+    probe_scaled.slug = "dim0_x100";
+    probe_scaled.label = "Dim0_x100";
+    probe_scaled.direction[0] = 100.0f;
+    jr.probe_directions = {probe, probe_scaled};
     const auto cl = backend->run_jacobian_lens(jr);
-    assert(cl.concept_sensitivities.size() == 1);
+    assert(cl.concept_sensitivities.size() == 2);
     assert(cl.concept_sensitivities[0].logit_l2_norm > 1.0f);
     assert(cl.concept_sensitivities[0].top_promoted[0].token_id == 0);
+    assert(std::fabs(cl.concept_sensitivities[0].logit_l2_norm -
+                     cl.concept_sensitivities[1].logit_l2_norm) < 1e-3f);
 
     // RSLensCompare (identity fallback when no pack configured)
     jr.mode = JacobianMode::RSLensCompare;

@@ -17,6 +17,7 @@
 #include <QTcpSocket>
 #include <QtTest>
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -591,8 +592,14 @@ private slots:
         };
         static_assert(sizeof(RawTapHdr) == 40);
 
-        const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+        const int fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
         QVERIFY(fd >= 0);
+        if (const int flags = ::fcntl(fd, F_GETFL, 0); flags >= 0) {
+            (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+        (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        int sndbuf = 2 << 20;
+        (void)::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
         const QByteArray sp = sockPath.toUtf8();

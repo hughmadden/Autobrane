@@ -106,8 +106,18 @@ brew install qt
 ```
 
 ### Connect to a Remote Server
-```bash
-./studio/build/Autobrane.app/Contents/MacOS/Autobrane --api-url http://<host>:8010
-```
+
+> **Security note:** `autobrane-serve` binds `127.0.0.1:8010` by default and does not enforce HTTP authentication, yet it proxies Flare's loopback `/admin/*` overlay/observatory controls and streams global `ITAP`/`ITOK` taps. On untrusted or shared networks, keep `autobrane-serve` bound to `127.0.0.1` and forward port `8010` over SSH:
+>
+> ```bash
+> ssh -N -L 8010:127.0.0.1:8010 <flare-host>
+> ./studio/build/Autobrane.app/Contents/MacOS/Autobrane --api-url http://127.0.0.1:8010
+> ```
+>
+> On an isolated private LAN where you explicitly bind `--host 0.0.0.0`, connect directly with:
+>
+> ```bash
+> ./studio/build/Autobrane.app/Contents/MacOS/Autobrane --api-url http://<host>:8010
+> ```
 
 On macOS (and on Linux whenever `--api-url` points to a non-loopback host), Studio automatically streams live `ITAP`/`ITOK` activation packets over HTTP from `GET /v1/taps/stream?fps=30` with automatic reconnect backoff (`1s -> 2s -> 5s`) and uses native Cocoa open/save file dialogs.

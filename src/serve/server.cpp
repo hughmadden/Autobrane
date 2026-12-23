@@ -2029,10 +2029,13 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       jr.token_pos = body.value("token_pos", -1);
       jr.rank = std::clamp(body.value("rank", 8), 1, 24);
       jr.top_k = std::clamp(body.value("top_k", 8), 1, 32);
-      jr.eps_scale = body.value("eps_scale", 1e-3f);
+      const float raw_eps = body.value("eps_scale", 1e-3f);
+      jr.eps_scale = (std::isfinite(raw_eps) && raw_eps > 0.0f) ? std::clamp(raw_eps, 1e-6f, 1.0f) : 1e-3f;
       jr.hub_strip = body.value("hub_strip", true);
       if (body.contains("probe_directions") && body["probe_directions"].is_array()) {
+        constexpr std::size_t kMaxProbeDirections = 32;
         for (const auto& pd : body["probe_directions"]) {
+          if (jr.probe_directions.size() >= kMaxProbeDirections) break;
           if (!pd.is_object()) continue;
           SteeringSpec spec;
           spec.label = pd.value("label", "");
@@ -2048,7 +2051,9 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
               if (v.is_number()) spec.direction.push_back(v.get<float>());
             }
           }
-          if (!spec.direction.empty()) jr.probe_directions.push_back(std::move(spec));
+          const bool all_finite = std::all_of(spec.direction.begin(), spec.direction.end(),
+                                              [](float x) { return std::isfinite(x); });
+          if (!spec.direction.empty() && all_finite) jr.probe_directions.push_back(std::move(spec));
         }
       }
 

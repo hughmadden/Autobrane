@@ -1,5 +1,6 @@
 #include "core/tap_stream.h"
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -32,8 +33,12 @@ uint16_t f32_to_bf16(float f) noexcept {
 
 TapStreamer::TapStreamer(std::string socket_path, int32_t hidden_dim, int32_t num_taps)
     : path_(std::move(socket_path)) {
-  fd_ = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  fd_ = ::socket(AF_UNIX, SOCK_DGRAM, 0);
   if (fd_ >= 0) {
+    if (const int flags = ::fcntl(fd_, F_GETFL, 0); flags >= 0) {
+      (void)::fcntl(fd_, F_SETFL, flags | O_NONBLOCK);
+    }
+    (void)::fcntl(fd_, F_SETFD, FD_CLOEXEC);
     int sndbuf = 4 * 1024 * 1024;
     ::setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
   }

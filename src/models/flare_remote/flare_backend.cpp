@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -130,8 +131,12 @@ bool local_unix_tap_listener_active(const std::string& socket_path) noexcept {
   if (socket_path.empty() || socket_path.size() >= sizeof(sockaddr_un::sun_path)) return false;
   struct stat st{};
   if (::lstat(socket_path.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) return false;
-  const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  const int fd = ::socket(AF_UNIX, SOCK_DGRAM, 0);
   if (fd < 0) return false;
+  if (const int flags = ::fcntl(fd, F_GETFL, 0); flags >= 0) {
+    (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  }
+  (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
   std::memcpy(addr.sun_path, socket_path.data(), socket_path.size() + 1);
@@ -1489,7 +1494,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
       pr.delta_vec = delta;
       pr.scale = scale;
       pr.directional_ablate = false;
-      pr.capture_layers = {cap_layer};
+      if (cap_layer >= 0) pr.capture_layers = {cap_layer};
       pr.return_logits = ret_logits;
       pr.logits_pos = tok_pos;
       return eval_patched_forward_locked(pr);
@@ -1622,8 +1627,22 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
 
       for (const auto& sp : req.probe_directions) {
         if (static_cast<int>(sp.direction.size()) != H) continue;
-        const auto pos = eval_single(src_l, tok_pos, sp.direction, +eps, dst_l, true);
-        const auto neg = eval_single(src_l, tok_pos, sp.direction, -eps, dst_l, true);
+        double d2 = 0.0;
+        bool all_finite = true;
+        for (float v : sp.direction) {
+          if (!std::isfinite(v)) {
+            all_finite = false;
+            break;
+          }
+          d2 += static_cast<double>(v) * v;
+        }
+        if (!all_finite || d2 < 1e-12) continue;
+        const float inv_n = static_cast<float>(1.0 / std::sqrt(d2));
+        std::vector<float> u(static_cast<std::size_t>(H));
+        for (int i = 0; i < H; ++i) u[static_cast<std::size_t>(i)] = sp.direction[static_cast<std::size_t>(i)] * inv_n;
+
+        const auto pos = eval_single(src_l, tok_pos, u, +eps, -1, true);
+        const auto neg = eval_single(src_l, tok_pos, u, -eps, -1, true);
         if (static_cast<int>(pos.logits.size()) < V || static_cast<int>(neg.logits.size()) < V) {
           continue;
         }

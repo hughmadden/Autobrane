@@ -2031,6 +2031,26 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       jr.top_k = std::clamp(body.value("top_k", 8), 1, 32);
       jr.eps_scale = body.value("eps_scale", 1e-3f);
       jr.hub_strip = body.value("hub_strip", true);
+      if (body.contains("probe_directions") && body["probe_directions"].is_array()) {
+        for (const auto& pd : body["probe_directions"]) {
+          if (!pd.is_object()) continue;
+          SteeringSpec spec;
+          spec.label = pd.value("label", "");
+          if (pd.contains("vector_b64") && pd["vector_b64"].is_string()) {
+            const auto raw = b64_decode(pd["vector_b64"].get<std::string>());
+            if (!raw.empty() && (raw.size() % sizeof(float)) == 0) {
+              spec.direction.resize(raw.size() / sizeof(float));
+              std::memcpy(spec.direction.data(), raw.data(), raw.size());
+            }
+          } else if (pd.contains("direction") && pd["direction"].is_array()) {
+            spec.direction.reserve(pd["direction"].size());
+            for (const auto& v : pd["direction"]) {
+              if (v.is_number()) spec.direction.push_back(v.get<float>());
+            }
+          }
+          if (!spec.direction.empty()) jr.probe_directions.push_back(std::move(spec));
+        }
+      }
 
       auto out = coord_.with_model(target, "jacobian_lens",
                                    [&](ModelBackend& b, std::atomic<bool>&) {
@@ -2053,6 +2073,15 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             {"output_vocab", ser_toks(md.output_vocab)},
         });
       }
+      json concept_sens = json::array();
+      for (const auto& cs : out.concept_sensitivities) {
+        concept_sens.push_back({
+            {"label", cs.label},
+            {"logit_l2_norm", cs.logit_l2_norm},
+            {"top_promoted", ser_toks(cs.top_promoted)},
+            {"top_suppressed", ser_toks(cs.top_suppressed)},
+        });
+      }
       res.set_content(json({{"ok", true},
                             {"model", target},
                             {"src_layer", out.src_layer},
@@ -2062,6 +2091,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
                             {"frobenius_est", out.frobenius_est},
                             {"max_contraction", out.max_contraction},
                             {"modes", std::move(modes)},
+                            {"concept_sensitivities", std::move(concept_sens)},
                             {"causal_dim", out.causal_dim},
                             {"token_texts", out.token_texts},
                             {"causal_matrix", out.causal_matrix},
@@ -2285,6 +2315,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
       bool closed = false;
       bool in_burst = false;
       int64_t last_itap_us = 0;
+      int64_t last_write_us = 0;
       uint64_t listener_id = 0;
     };
     auto client = std::make_shared<StreamClient>();
@@ -2373,8 +2404,26 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
             }
           }
           if (batch.empty()) {
-            return sink.is_writable();
+            if (!sink.is_writable()) return false;
+            const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count();
+            if (client->last_write_us == 0) {
+              client->last_write_us = now_us;
+              return true;
+            }
+            if ((now_us - client->last_write_us) >= 500000LL) {
+              client->last_write_us = now_us;
+              static constexpr char kZeroKeepalive[4] = {0, 0, 0, 0};
+              if (!sink.write(kZeroKeepalive, sizeof(kZeroKeepalive))) {
+                return false;
+              }
+            }
+            return true;
           }
+          client->last_write_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                      std::chrono::steady_clock::now().time_since_epoch())
+                                      .count();
           for (const auto& frame : batch) {
             if (!sink.write(reinterpret_cast<const char*>(frame.data()), frame.size())) {
               return false;

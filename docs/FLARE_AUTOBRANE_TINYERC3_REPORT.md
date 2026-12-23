@@ -51,10 +51,9 @@ flowchart LR
     H1 --> O1 --> T1 --> S1 --> H1
 ```
 
-> **[PLACEHOLDER — Items Awaiting Final Capture]**  
-> All `24/24` observatory/hot-reload tests, `56/56` Vision+Tools checks, `24/24` quality checks, and the native macOS Qt6 Studio build/tests (`f24439c5b9`) are verified. Two follow-up slots remain marked `[PLACEHOLDER]` until captured:
-> 1. **8 Native macOS Autobrane Studio Screenshots (`Section 3.1`)** — ready to drop in from a live session on macOS.
-> 2. **Discrete `8× RTX 4090 D (SM89 TP8)` Unified Observatory Core (`Section 4.10`)** — LoRA-only `TinyERC3` hot-reload on SM89 TP8 is already proven (`884.1 ms` 8-GPU live push); the combined Observatory + Overlays SM89 TP8 run is queued next.
+> **Verification Status:**  
+> All `24/24` observatory/hot-reload tests, `56/56` Vision+Tools checks, `24/24` quality checks, native macOS Apple Silicon Qt `6.12.1` Studio build & unit tests (`25 passed, 0 failed, 1 skipped`, `48f573e930`+), and all **8 live macOS Retina Studio screenshots (`Section 3.1`)** are captured and embedded below. One companion hardware item remains queued:
+> - **Discrete `8× RTX 4090 D (SM89 TP8)` Unified Observatory Core (`Section 4.10`)** — LoRA-only `TinyERC3` hot-reload on SM89 TP8 is already proven (`884.1 ms` 8-GPU live push); the combined Observatory + Overlays SM89 TP8 run is queued next.
 
 ---
 
@@ -309,47 +308,46 @@ flowchart LR
 
 ## 3. Visual Tour (Screenshots), What You Can Test & Do, & Your First 5 Minutes Demo on `TinyERC3`
 
-### 3.1 Visual Tour of Native macOS Autobrane Studio *(Screenshot Placeholders)*
+### 3.1 Visual Tour of Native macOS Autobrane Studio
 
-> **[PLACEHOLDER — Desktop Client Screenshot Capture Slots]**  
-> Once `Autobrane.app` is compiled on Apple Silicon (`./studio/bin/build-macos.sh --clean`) and connected over SSH (`--api-url http://127.0.0.1:8010`), save the 8 clean Retina PNGs into `assets/screenshots/flare/` (no personal desktop windows, hostnames, or private IPs visible) and replace each placeholder notice below with `![Caption](assets/screenshots/flare/0N_name.png)`.
+All 8 screenshots below were captured live on **macOS 15.7.3 (Apple Silicon, Qt `6.12.1`)** connected over a loopback SSH tunnel (`--api-url http://127.0.0.1:8010`) to a running `DeepSeek-V4.1-Flash-1214` (Vision ALWAYS ON) Flare cluster with `0 B` sidecar VRAM, live `TinyERC3` hot-reloading, and the locally cached 10,000-concept 256D DeepSeek Autobrane pack (`GET /v1/autobrane/pack`).
 
-| # | Target Filename | Studio Panel / Mode | What to Capture |
+| # | Screenshot | Studio Panel / Mode | What It Shows Live |
 |---:|---|---|---|
-| **1** | `assets/screenshots/flare/01_studio_3d_flight.png` | **3D Cortical Stack** | Live generation mid-stream showing `DeepSeek-V4.1` (`0 B` sidecar VRAM), thinking vs. answer phase ribbons across 8 depth layers (`L4..Final`), and the live `OOB` gauge. |
-| **2** | `assets/screenshots/flare/02_studio_2d_map_selfie.png` | **2D Contour Atlas + SelfIE** | 2D concept map view with an `Alt+Click` **SelfIE** verbalization popup decoding a highlighted trajectory peak into plain English. |
-| **3** | `assets/screenshots/flare/03_studio_lora_tinyerc3.png` | **Runtime LoRA Deck (`TinyERC3`)** | Hot-reloaded `TinyERC3` (`r=32`, `L30..37`) visible in the LoRA panel with the live `scale` slider (`0.0 ↔ 0.5 ↔ 1.0`) and `active_lora` trace badge. |
-| **4** | `assets/screenshots/flare/04_studio_decision_lab_pmi.png` | **Decision Lab & Auto-Think** | Zero-output-token classification test showing side-by-side **Raw vs. Null-Context PMI** probability bars, `valid_mass = 1.00`, plus the 5-tier **Auto-Think** effort curve. |
-| **5** | `assets/screenshots/flare/05_studio_causal_swap.png` | **Causal Swap (`FULL \| 256D \| OOB`)** | Contrastive `(layer × token)` activation patching heatmap with the 3-way subspace toggle (`FULL Δh` \| `256D BRANE` \| `OOB h⊥`) and risen/fallen concept deltas. |
-| **6** | `assets/screenshots/flare/06_studio_logit_jacobian.png` | **Logit Lens, Logit Race & Jacobian** | Layer-by-layer Logit Lens rank heatmap (`L0..39`), exact 2D **Logit Race** margin walk, and **Jacobian Lens** sensitivity readout. |
-| **7** | `assets/screenshots/flare/07_studio_loom_concepts.png` | **Loom & Living Concept Library (`ξ`)** | Branching Loom DAG with a counterfactual fork and 5-lane Activation Ribbon (`Emitted / Rivals / Vetoed / ξ / OOB`) + `ξ` Knockout causal ratio. |
-| **8** | `assets/screenshots/flare/08_studio_sculpt_lexotomy.png` | **Sculpt Locks, Affect Lab & Lexotomy** | Active Sculpt pin or Affect contrast vector plus a Lexotomy token-bias boost/ban rule visibly shifting a live completion. |
+| **1** | `assets/screenshots/flare/01_studio_3d_flight.png` | **Flight Studio & 3D Cortical Stack (`TinyERC3`)** | Live `TinyERC3` train-puzzle generation (`97.0 t/s`, `1.5 s`) rendered across 8 depth layers (`L4..Final`, `256D` pack, `OOB 95.3%`) with thinking + answer output below. |
+| **2** | `assets/screenshots/flare/02_studio_2d_map_selfie.png` | **2D Contour Atlas + SelfIE** | Live 2D concept map view with a numbered **SelfIE** probe decoded by Flare (`144 ms`) into plain English alongside top cosine concepts (`Heron's formula`, `Square root`, `Logarithm`). |
+| **3** | `assets/screenshots/flare/03_studio_lora_tinyerc3.png` | **Runtime LoRA Deck (`TinyERC3`)** | Hot-reloaded `TinyERC3` (`r=32`, `L30..37`, `32 MB` runtime bay) with `LIVE SCALE` chips (`0.0× Base` / `0.5×` / `1.0× Graft` / `1.5×`), top-right `LoRA TinyERC3 · 1.00×` badge, live perplexity histogram, and `TinyERC3` train-puzzle reasoning. |
+| **4** | `assets/screenshots/flare/04_studio_decision_lab_pmi.png` | **Decision Lab (PMI) & Auto-Think Router** | Top: zero-output-token rubric (`0 OUT TOK`, `956 ms`, `ACTIVE: PMI DEBIASED`, `VALID MASS 100.0%`, `rigor` lifted `75.3% → 99.9%` after PMI). Bottom: 5-tier **Auto-Think** router (`182 ms`, `0 tok`, `0.606 MEDIUM → 1224 tok`) with transfer curve — both stamped `LoRA TinyERC3 · 1.00×`. |
+| **5** | `assets/screenshots/flare/05_studio_causal_swap.png` | **Causal Swap (`FULL \| 256D \| OOB`)** | Contrastive `(layer × token)` patching heatmap (`"boot" → "euro"` vs `"dragon" → "Dragon"`) plus `L18 pos 5` cell inspector showing patched `" euro"` surging to `56.8%` (`" Euro"` `24.5%`) over baseline `" yuan"` (`15.1%`) with risen 256D concepts. |
+| **6** | `assets/screenshots/flare/06_studio_logit_jacobian.png` | **Logit Lens, Logit Race & Jacobian Lens** | Top: 40-layer Logit Lens heatmap (`boot → 意大利 → Italy → 欧元 → Euro 50.9%`, `730.4 ms`). Bottom-left: exact 2D **Logit Race** (`EXACT ERR 0.0059`, `256D BRANE` vs `OOB h⊥` margin walk). Bottom-right: **Jacobian Lens** singular spectrum (`RankMe 6.17`, `σ1 = 226.48`, output vectors `euro/Euro/boot/European`). |
+| **7** | `assets/screenshots/flare/07_studio_loom_concepts.png` | **Loom DAG & Living Concept Library (`ξ`)** | Top: 4-node live branching **Loom DAG** (`ROOT` → `INJECT n1` + `ROLLOUT n2/n3`) + 5-lane Stratified Activation Ribbon (`OOB`, `L1 RIVALS`, `L0 EMITTED`). Bottom: 3D stack + **Living Concept Library (`ξ`)** showing causal-verified `xi_0001` (`Causal 4.15×`). |
+| **8** | `assets/screenshots/flare/08_studio_sculpt_lexotomy.png` | **Sculpt Locks & Affect Lab 3-Way Probe** | Top: live 3D Sculpt orbs (`+1.2 Type Theory & Curry-Howard`, `-1.0 Spectroscopy`) anchored over the 256D cortical surface. Bottom: live extracted `Poetic` contrast vector (`SNR 13.71`, `697 ms`) shifting a thunderstorm prompt cleanly across `-1.0 / 0.0 / +1.0`. |
 
 ---
 
-#### Screenshot 1 — Live 3D 256D Cortical Flight
-> `[PLACEHOLDER: Capture assets/screenshots/flare/01_studio_3d_flight.png — 3D Cortical Stack mid-generation with thinking/answer phase coloring and 8 depth layers (L4..Final)]`
+#### Screenshot 1 — Live 3D 256D Cortical Flight (`TinyERC3` on Flight Studio)
+![Live 3D 256D Cortical Flight on Flight Studio running TinyERC3](assets/screenshots/flare/01_studio_3d_flight.png)
 
-#### Screenshot 2 — 2D Contour Atlas & `Alt+Click` SelfIE Verbalization
-> `[PLACEHOLDER: Capture assets/screenshots/flare/02_studio_2d_map_selfie.png — 2D Atlas with SelfIE peak decode popover]`
+#### Screenshot 2 — 2D Contour Atlas & Live SelfIE Verbalization
+![2D Contour Atlas with live 144 ms SelfIE peak verbalization](assets/screenshots/flare/02_studio_2d_map_selfie.png)
 
 #### Screenshot 3 — Hot-Reloaded `TinyERC3` LoRA Deck & Live Scale Scrubbing
-> `[PLACEHOLDER: Capture assets/screenshots/flare/03_studio_lora_tinyerc3.png — Runtime LoRA panel showing TinyERC3 loaded, scale slider, and active_lora badge]`
+![Hot-reloaded TinyERC3 Runtime LoRA deck with LIVE SCALE slider and live completion](assets/screenshots/flare/03_studio_lora_tinyerc3.png)
 
 #### Screenshot 4 — Decision Lab (0 Output Tokens, Raw vs. PMI) & Auto-Think Router
-> `[PLACEHOLDER: Capture assets/screenshots/flare/04_studio_decision_lab_pmi.png — Decision Lab Raw vs PMI bars + valid_mass + Auto-Think effort gauge]`
+![Decision Lab zero-token Raw vs PMI debiasing and 5-tier Auto-Think Router with TinyERC3 active](assets/screenshots/flare/04_studio_decision_lab_pmi.png)
 
 #### Screenshot 5 — Causal Swap (`FULL Δh` | `256D BRANE` | `OOB h⊥`)
-> `[PLACEHOLDER: Capture assets/screenshots/flare/05_studio_causal_swap.png — Contrastive activation-patching heatmap with 256D vs OOB causal split]`
+![Causal Swap contrastive activation-patching heatmap and L18 pos 5 cell inspector](assets/screenshots/flare/05_studio_causal_swap.png)
 
 #### Screenshot 6 — Logit Lens, Logit Race & Jacobian Lens
-> `[PLACEHOLDER: Capture assets/screenshots/flare/06_studio_logit_jacobian.png — Logit Lens heatmap + Logit Race 2D margin walk + Jacobian spectrum]`
+![Logit Lens 40-layer heatmap, exact 2D Logit Race margin walk, and Jacobian Lens singular spectrum](assets/screenshots/flare/06_studio_logit_jacobian.png)
 
 #### Screenshot 7 — Activation-Guided Loom & Living Concept Library (`ξ`)
-> `[PLACEHOLDER: Capture assets/screenshots/flare/07_studio_loom_concepts.png — Loom branching DAG + 5-lane Activation Ribbon + xi Knockout verify]`
+![4-node Activation-Guided Loom branching DAG with 5-lane ribbon and Living Concept Library xi_0001 Causal 4.15x](assets/screenshots/flare/07_studio_loom_concepts.png)
 
-#### Screenshot 8 — Sculpt Locks, Affect Lab & Lexotomy Live Intervention
-> `[PLACEHOLDER: Capture assets/screenshots/flare/08_studio_sculpt_lexotomy.png — Active Sculpt/Affect steering + Lexotomy token bias + causal generation shift]`
+#### Screenshot 8 — Sculpt Locks & Affect Lab Live 3-Way Intervention
+![Active 3D Sculpt Locks and Affect Lab Poetic SNR 13.71 live 3-way steering probe](assets/screenshots/flare/08_studio_sculpt_lexotomy.png)
 
 ---
 
@@ -376,21 +374,21 @@ Once your SSH tunnel is open (`ssh -N -L 8010:127.0.0.1:8010 <flare-host>`) and 
 3. **What to look for (intuitive):** The 3D cortical trajectory animates live at `30 fps`, shifting color when internal thinking ends and the final answer begins. Switch to **2D Map** and **`Alt+Click`** any glowing peak — in `~190 ms`, **SelfIE** tells you in plain English what concept fired there.
 4. **Level up (ML metric):** Watch the **`OOB` gauge** climb during arithmetic scratchpad steps (`~0.80+`) and settle downward as the model writes prose.
 
-#### Minute 2 — Hot-Reload `TinyERC3` Mid-Flight (`0.4 s`) & Run a Live `scale` Sweep
-1. Open the **LoRA Deck**, select your server-side `TinyERC3` folder (`/path/to/loras/TinyERC3`), and click **Load**. Flare shards and uploads `65.3 MiB` across all GPUs in **`~0.4 s`** with zero restart and zero dropped streams.
-2. Re-run the exact same math or coding prompt at **`scale = 0.0`** (Stock control), **`0.5`** (half strength), and **`1.0`** (full `TinyERC3`) — each scrub takes **`~0.6 ms`**.
-3. **What to look for (intuitive):** Early taps (`L4..L24`) remain virtually identical while late layers (`L29 → L34 → Final`) and thinking convergence tighten cleanly under `TinyERC3`.
-4. **Level up (ML metric):** Check the `active_lora` badge (`loaded: true, name: TinyERC3, scale: 0.5`) stamped on every trace — and confirm `scale = 0.0` matches Stock greedy output bit-for-bit (`26/26` tokens).
+#### Minute 2 — Hot-Reload `TinyERC3` Mid-Flight (`0.4 s`) & Compare `0.0× Base` vs `0.5×` vs `1.0× Graft`
+1. In **Telemetry → LoRA adapter**, click **`Adapters`**, click **`Apply`** beside `TinyERC3` in **`SERVER ADAPTERS`** (or enter the server-side `TinyERC3` folder and click **Load**). Flare shards and uploads `65.3 MiB` across all GPUs in **`~0.4 s`** with zero restart and zero dropped streams.
+2. Use the **`LIVE SCALE`** chips right inside the LoRA card — **`0.0× Base`** (bit-exact Stock control), **`0.5×`**, and **`1.0× Graft`** (full `TinyERC3`, ~`0.6 ms` per scrub) — and re-run the exact same math or coding prompt in **Flight Studio**, **Autobrane**, or **Telemetry**.
+3. **What to look for (intuitive):** Early taps (`L4..L24`) remain virtually identical while late layers (`L29 → L34 → Final`) and thinking convergence tighten cleanly under `1.0× TinyERC3` — curbing both premature cut-offs and runaway thinking loops.
+4. **Level up (ML metric):** Check the top-right **`LoRA TinyERC3 · 1.00×`** badge (and `active_lora` metadata stamped on every trace) — and confirm `0.0× Base` matches Stock greedy output bit-for-bit (`26/26` tokens).
 
-#### Minute 3 — Zero-Token Rubric & Effort Testing (`Decision Lab` + `Auto-Think`)
-1. Open **Decision Lab**, enter *"Which domain best describes a mutex deadlock inside a Rust async executor?"* with choices `["Programming", "Cooking", "History", "Music"]`, and click **Evaluate**.
-2. **What to look for (intuitive):** Instant calibrated scores with **`0` generated output tokens**. Toggle **PMI Debiasing** on/off to see how subtracting the `"N/A"` prior removes label bias — and notice that flipping `TinyERC3` scale automatically invalidates and refreshes the PMI prior!
-3. **Level up (ML metric):** Check **`valid_mass = 1.00`**. Then open **Auto-Think Probe** and compare `"What is 2 + 2?"` (`effort ≈ 0.25 / low / ~210 tok`) against a prime-partition proof (`effort ≈ 0.76 / high / ~2,600 tok`).
+#### Minute 3 — Zero-Token Rubric & Effort Testing (`Decisions` Tab)
+1. Open **Decisions → Batch calibrator**, run a rubric (or enter *"Which domain best describes a mutex deadlock inside a Rust async executor?"* with choices `["Programming", "Cooking", "History", "Music"]`), and click **`Score batch (0 tok)`**.
+2. **What to look for (intuitive):** Instant calibrated scores with **`0` generated output tokens**. Toggle **`PMI DEBIAS`** on/off to see how subtracting the `"N/A"` prior removes label bias — and notice that flipping `TinyERC3` between **`0.0× Base`** and **`1.0× Graft`** automatically invalidates and refreshes the PMI baseline!
+3. **Level up (ML metric):** Check **`VALID MASS 100.0%`**. Then switch to **`Auto-think router`** and compare `"What is 2 + 2?"` (`effort ≈ 0.25 / low / ~210 tok`) against a lock-free ring buffer or prime-partition proof (`0.606 MEDIUM / 1224 tok` up to `0.76 HIGH / ~2,600 tok`).
 
-#### Minute 4 — Causal Proof Suite (`Logit Lens`, `Logit Race` & `Causal Swap`)
-1. Open **Lens Lab** and run a factual contrast pair (`"The capital of France is"` vs `"The capital of Japan is"`).
-2. **What to look for (intuitive):** In **Logit Lens**, watch `" Paris"` leap from buried in early layers to `#1` in late layers. In **Logit Race**, watch the 2D margin walk pull away from runner-up tokens layer by layer.
-3. **Level up (ML metric):** Run **Causal Swap** and flip **`FULL Δh` → `256D BRANE` → `OOB h⊥`** (`1.13 / 1.04 / 0.87` recovery) to test how much of the answer rides inside the named 256D concept plane versus `OOB` hidden circuits.
+#### Minute 4 — Causal Proof Suite (`Lens lab` Tab: `0.0×` vs `1.0× TinyERC3`)
+1. Open **Lens lab** and run a factual contrast pair (`"The country shaped like a boot uses the currency called the"` vs `"The country shaped like a dragon uses the currency called the"`).
+2. **What to look for (intuitive):** In **Logit lens**, watch `" Euro"` climb from early layers (`意大利` → `Italy` → `欧元`) to `#1` (`50.9%`) at `Final`. In **Logit race**, watch the exact 2D margin walk pull away from runner-up tokens layer by layer — and re-run with `TinyERC3` at **`0.0×`** vs **`1.0×`** to inspect late-layer margin shifts directly.
+3. **Level up (ML metric):** Run **Swap** and flip **`FULL Δh` → `256D BRANE` → `OOB h⊥`** (`1.13 / 1.04 / 0.87` recovery), then click any bright cell (e.g. `L18 pos 5`) to see patched `" euro"` (`56.8%`) override baseline `" yuan"` (`15.1%`) alongside risen/fallen 256D concepts.
 
 #### Minute 5 — Live Intervention, Counterfactual Loom Fork & `< 1 s` Zero-Tax Teardown
 1. Open **Lexotomy**, boost a playful word (e.g., `" banana"`), generate a short completion to prove instant causal takeover, then click **Clear**.
@@ -407,7 +405,7 @@ Before installing, here is how the engineering pieces fit together under the hoo
 
 - **Bandwidth & Chattiness:** Mechanistic tests move large intermediate tensors before reducing them into compact UI outputs — a 20-layer **Logit Lens** reads `~662 MB` of vocabulary logits, a **Causal Swap** executes `~320` sequential patched forward passes, and raw unthrottled live taps emit `8–32 MB/s`.
 - **Zero-VRAM Loopback Co-Location:** Compiling `autobrane-serve` with **all 7 local single-GPU model engines OFF** (`-DENABLE_FLARE=ON` → **`0 B` local GPU VRAM**, `0` CUDA contexts, `~150 MB` host RAM) and co-locating it on **loopback (`127.0.0.1`) right beside Flare Rank 0** keeps every heavy probe on loopback (`> 50 GB/s`, `< 0.05 ms`). Your Mac or Linux desktop only receives compact `10–500 KB` JSON test results and a clean `30 fps` framed HTTP tap stream (`GET /v1/taps/stream?fps=30`, `~1.3 MB/s`, `500 ms` idle keepalives) over a single encrypted SSH tunnel.
-- **macOS & Cross-Platform Client Plumbing:** Native **Autobrane Studio** uses Cocoa `QFileDialog` (`#ifdef Q_OS_MAC`), Darwin-portable POSIX `fcntl` non-blocking sockets, automatic HTTP pack/bundle download and caching (`GET /v1/autobrane/pack`, `GET /v1/xenobrane/bundle`), automatic HTTP tap streaming over `ssh -L` `127.0.0.1` tunnels, capability-scoped UI tabs/controls (hiding local-only single-GPU controls when connected to a remote Flare server), and `./studio/bin/build-macos.sh` to package `Autobrane.app` and `.dmg` bundles.
+- **macOS & Cross-Platform Client Plumbing:** Native **Autobrane Studio** uses Cocoa `QFileDialog` (`#ifdef Q_OS_MACOS`), Darwin-portable POSIX `fcntl` non-blocking sockets, automatic HTTP pack/bundle download and caching (`GET /v1/autobrane/pack`, `GET /v1/xenobrane/bundle`), automatic HTTP tap streaming over `ssh -L` `127.0.0.1` tunnels, capability-scoped UI tabs/controls (Flight Studio + active model workspace, hiding unsupported models and local-only single-GPU controls when connected to a remote Flare server), and `./studio/bin/build-macos.sh` to package `Autobrane.app` and `.dmg` bundles.
 
 #### Technical Deployment Diagram (Ports, Loopback Boundary & Control Plane)
 
@@ -452,7 +450,7 @@ flowchart LR
 
 | Component | Repository / Artifact | Branch / Revision | Role |
 |---|---|---|---|
-| **Autobrane + macOS Studio (Our Public Fork)** | [`github.com/hughmadden/Autobrane`](https://github.com/hughmadden/Autobrane/tree/flare-integration) | `flare-integration` (`f24439c5b9`+) | `0 B` VRAM `-DENABLE_FLARE=ON` `FlareBackend`, remote `/v1/taps/stream` & `/v1/autobrane/pack`, overlay-aware PMI cache, capability-scoped native macOS Qt6 Studio |
+| **Autobrane + macOS Studio (Our Public Fork)** | [`github.com/hughmadden/Autobrane`](https://github.com/hughmadden/Autobrane/tree/flare-integration) | `flare-integration` (`48f573e930`+) | `0 B` VRAM `-DENABLE_FLARE=ON` `FlareBackend`, remote `/v1/taps/stream` & `/v1/autobrane/pack`, overlay-aware PMI cache, capability-scoped native macOS Qt6 Studio |
 | **Hyperflare Runtime (Our Public Fork)** | [`github.com/hughmadden/hyperflare-inference`](https://github.com/hughmadden/hyperflare-inference/tree/autobrane-overlays-20261223) | `autobrane-overlays-20261223` (`b15a940a57`) | Helios `OverlayManager`, `/admin/{loras,steering,lexotomy,observatory/*}`, `TapHub`, slot-independent content-addressed KV cache |
 | **Hyperflare Recipes (Our Public Fork)** | [`github.com/hughmadden/hyperflare-recipes`](https://github.com/hughmadden/hyperflare-recipes/tree/autobrane-overlays-20261223) | `autobrane-overlays-20261223` (`d27715c203`) | Ignition export-once LoRA bays (`K=4, r≤64, L0..39`, 8 proj), dynamic 4-stream steering, Lexotomy, observatory probe graphs |
 | **Upstream Autobrane** | [`github.com/MLTQ/Autobrane`](https://github.com/MLTQ/Autobrane) | `v0.1.0` | Upstream C++20/CUDA/cuSOLVER observatory, Qt6 Studio, & prebaked 10K · 256D Xenobrane/Autobrane release assets |
@@ -783,7 +781,7 @@ mkdir -p studio/tests/build && cd studio/tests/build
 ./autobrane_studio_tests
 ```
 
-> *Status: Native macOS Qt6 Studio compilation, unit tests (`autobrane_studio_tests`), HTTP pack download/caching (`GET /v1/autobrane/pack`), and server-capability-scoped Flare UI controls are verified on `flare-integration` (`bda2e56013` / `f24439c5b9`). `[PLACEHOLDER: Insert optional macOS Qt6 version / test-pass line alongside the 8 Studio screenshots in Section 3.1.]`*
+> *Verified on Apple Silicon (`macOS 15.7.3`, `arm64`) with Homebrew **Qt `6.12.1`**: `./studio/bin/build-macos.sh --clean` builds `Autobrane.app` cleanly (0 `Q_OS_MAC` warnings) and `./studio/bin/test` passes **`25 passed, 0 failed, 1 skipped`** (Linux-only 43 KiB `AF_UNIX SOCK_DGRAM` test skipped on Darwin; `0` QML warnings). End-to-end live verification over SSH (`http://127.0.0.1:8010`) confirmed automatic 53.4 MB `GET /v1/autobrane/pack` caching, live `TinyERC3` hot-reload/scale scrubbing, all 8 Retina Studio captures in Section 3.1, and `< 2 s` `tap_subscribers: 0` teardown on close (`flare-integration` `48f573e930`+).*
 
 #### Connect Securely Over SSH Tunnel & Launch Studio
 
@@ -829,7 +827,7 @@ ssh -N -L 8010:127.0.0.1:8010 <flare-rank0-host>
 - **Warm Agentic `~300k + 10k` Delta (`C=1` / `C=4` shared `~300k` prefix, `0` CJK):** Code Stock `1,136 ms` TTFT · `C=1 84.1` · `C=4 168.1 agg / 45.9 med` vs `TinyERC3` `1,307 ms` · `C=1 75.8` · `C=4 171.1 agg / 47.4 med tok/s`; Prose Stock `1,261 ms` · `C=1 75.1` · `C=4 151.2 agg / 39.6 med` vs `TinyERC3` `1,254 ms` · `C=1 66.0` · `C=4 168.1 agg / 42.8 med tok/s`. Short (`~80`-tok) Code `C=1/C=8` `90.7 / 271.5 wall (38.0 med)` Stock vs `91.2 / 299.2 (39.4 med)` `TinyERC3`; Prose `65.8 / 238.8 (30.6 med)` vs `61.5 / 223.9 (28.4 med)`.
 - **Synthetic External Reference (`Local Inference Lab v0.9.2`, warm Stock):** Prefill `8k/64k/128k` `9.8k/11.2k/11.0k` srv; Decode `C=1` `67.8/68.5/73.3`, `C=8` `225.6/231.6/235.5`; `cc1` `106.7 med / 113.1 max` (`-4.7%` vs `112.0` non-overlay baseline due to idle graph-launch overhead, targeted next via CUDA 13.2+ Graph Conditional `IF` nodes).
 - **Companion Discrete-GPU Note (`8× RTX 4090 D 48 GB`, SM89 TP8 LoRA-only `K=8, L30..37`):** `884.1 ms` 8-GPU zero-restart `TinyERC3` push (`0` drops), `~0.0%` prefill tax at `42.6k tok/s`, `511.4 med / 541.7 max cc1`, and `2,493.3 tok/s` Copy-Drafting. `[PLACEHOLDER: Unified SM89 TP8 Autobrane + Overlays run queued next.]`
-- **Development Phases & Independent Audits:** Built across 4 independently audited phases (Phase 1 Hot-Reload Overlays → Phase 2 Observatory & `TapHub` → Phase 3 `FlareBackend` & macOS Studio → Phase 4 Hardware Qualification & Hardening: `wq_b` MXFP8 `scale_mma`, 1D RoPE geometry, native `blocks.<L>` loader, `32 MiB` Sculpt Locks body limit, slot-independent `PrefixHistory` canonicalization, `500 ms` tap keepalive, TP2 shape disambiguation, unit-normalized `ConceptLogit`, and Darwin POSIX `fcntl` sockets). Next milestones: Apple Silicon screenshots & build log, unified SM89 TP8 core, CUDA 13.2+ Conditional `IF` graph nodes, and 4-independent-prefix `300k` `C=4`.
+- **Development Phases & Independent Audits:** Built across 4 independently audited phases (Phase 1 Hot-Reload Overlays → Phase 2 Observatory & `TapHub` → Phase 3 `FlareBackend` & macOS Studio → Phase 4 Hardware Qualification & Hardening: `wq_b` MXFP8 `scale_mma`, 1D RoPE geometry, native `blocks.<L>` loader, `32 MiB` Sculpt Locks body limit, slot-independent `PrefixHistory` canonicalization, `500 ms` tap keepalive, TP2 shape disambiguation, unit-normalized `ConceptLogit`, Darwin POSIX `fcntl` sockets, HTTP pack caching, and Apple Silicon Qt `6.12.1` verification + 8 live Retina captures). Next milestones: unified SM89 TP8 core, CUDA 13.2+ Conditional `IF` graph nodes, and 4-independent-prefix `300k` `C=4`.
 
 </details>
 

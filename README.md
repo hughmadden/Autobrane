@@ -14,7 +14,9 @@
   <a href="#gallery">Gallery</a> ·
   <a href="#build--test">Build &amp; Test</a> ·
   <a href="#hardware-baseline--optionality">Hardware</a> ·
-  <a href="docs/high_d_branes_and_living_concept_library.md">Design Notes</a>
+  <a href="docs/high_d_branes_and_living_concept_library.md">Design Notes</a> ·
+  <a href="docs/FLARE_INTEGRATION.md">Flare Integration</a> ·
+  <a href="docs/FLARE_AUTOBRANE_TINYERC3_REPORT.md">Flare + TinyERC3 Report</a>
 </p>
 
 ---

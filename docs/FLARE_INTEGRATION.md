@@ -1,5 +1,7 @@
 # Flare Backend & Remote macOS Studio Integration
 
+> **Full Overview, Diagrams & `TinyERC3` Live Demo Report:** See [`docs/FLARE_AUTOBRANE_TINYERC3_REPORT.md`](FLARE_AUTOBRANE_TINYERC3_REPORT.md) for a human-readable walkthrough of Autobrane's 3-tier observability and testing capabilities, NVIDIA Hyperflare zero-restart weight hot-reloading, the `TinyERC3` live demo, and end-to-end cluster setup.
+
 Autobrane supports delegating inference, calibrated zero-token decisions, hot-loaded PEFT LoRA overlays, mechanistic interpretability probes, and live `ITAP`/`ITOK` activation taps to a remote or co-located **Flare** inference server (`flare_deepseek_v4` / `flare` backend family).
 
 This enables a **0 B local VRAM** `autobrane-serve` sidecar deployment (even on CPU-only hosts) paired with either a local Linux desktop or a native **macOS Autobrane Studio** client streaming live taps over HTTP.

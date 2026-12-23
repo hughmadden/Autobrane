@@ -24,7 +24,9 @@ cmake -S . -B build-flare -G Ninja \
 cmake --build build-flare --target autobrane-serve
 ```
 
-When compiled with `ENABLE_FLARE=ON` and `ENABLE_DEEPSEEK=OFF` (or whenever `AUTOBRANE_FLARE_URL` is set in the environment), the default `deepseek` profile automatically targets `family: flare_deepseek_v4`.
+When compiled with `ENABLE_FLARE=ON` and all local CUDA engines disabled (the lean build above), `autobrane-serve` automatically skips local CUDA initialization and guarantees **0 B local VRAM** even on a GPU host running Flare.
+
+When running a **mixed build** (with local CUDA engines also enabled) on a co-located GPU host, launch with `CUDA_VISIBLE_DEVICES=""` (or `AUTOBRANE_DISABLE_LOCAL_GPU=1`) so `autobrane-serve` never initializes a local CUDA context on Flare's GPUs.
 
 ---
 
@@ -32,10 +34,13 @@ When compiled with `ENABLE_FLARE=ON` and `ENABLE_DEEPSEEK=OFF` (or whenever `AUT
 
 Configure the Flare endpoint either via environment variables or inside `~/.config/autobrane/config.yaml`:
 
+> **Admin loopback requirement:** Flare restricts `/admin/*` endpoints (`/admin/observatory/*`, `/admin/loras`, `/admin/steering`, `/admin/lexotomy`) to loopback clients (`127.0.0.1` / `::1`). Run `autobrane-serve` as a co-located sidecar on the Flare host (`flare_admin_url: http://127.0.0.1:8000`) or forward the admin port over an SSH tunnel (for example, `ssh -N -L 8000:127.0.0.1:8000 <flare-host>`).
+
 ### Environment Variables
 - `AUTOBRANE_FLARE_URL`: Base URL for OpenAI-compatible inference (`/v1/chat/completions`, `/v1/completions`, `/v1/models`), e.g. `http://127.0.0.1:8000`.
-- `AUTOBRANE_FLARE_ADMIN_URL`: Optional separate admin/observatory base URL for `/admin/observatory/*`, `/admin/loras`, `/admin/steering`, `/admin/lexotomy` (defaults to `AUTOBRANE_FLARE_URL`).
+- `AUTOBRANE_FLARE_ADMIN_URL`: Optional separate admin/observatory base URL for `/admin/observatory/*`, `/admin/loras`, `/admin/steering`, `/admin/lexotomy` (defaults to `AUTOBRANE_FLARE_URL`; must reach Flare via loopback or an `ssh -L` tunnel).
 - `FLARE_API_KEY` (or custom env var name set via `AUTOBRANE_FLARE_API_KEY_ENV` / `extra.flare_api_key_env`): Optional Bearer token read from the environment at runtime. API keys are never written to `config.yaml`.
+- `AUTOBRANE_DISABLE_LOCAL_GPU=1` (or `CUDA_VISIBLE_DEVICES=""`): Force `0 B` local VRAM / skip local CUDA probing in mixed builds.
 
 ### Profile `config.yaml` Example
 ```yaml
@@ -51,9 +56,9 @@ models:
       flare_lora_slot: "0"
 ```
 
-Start `autobrane-serve`:
+Start `autobrane-serve` (using `CUDA_VISIBLE_DEVICES=""` on mixed builds to guarantee 0 B local VRAM):
 ```bash
-AUTOBRANE_FLARE_URL=http://127.0.0.1:8000 \
+CUDA_VISIBLE_DEVICES="" AUTOBRANE_FLARE_URL=http://127.0.0.1:8000 \
   ./build-flare/apps/serve/autobrane-serve --port 8010 --load deepseek
 ```
 

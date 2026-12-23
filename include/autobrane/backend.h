@@ -57,6 +57,7 @@ class ModelBackend {
   virtual ~ModelBackend() = default;
 
   // Lifecycle (unload() must leave 0 B allocated across primary and optional sidecar GPUs)
+  virtual bool uses_local_gpu() const noexcept { return true; }
   virtual ModelInfo info() const = 0;
   virtual BudgetReport plan_budget(const ProfileConfig& cfg,
                                    const HardwareInventory& hw) const = 0;

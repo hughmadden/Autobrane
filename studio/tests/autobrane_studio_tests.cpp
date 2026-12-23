@@ -3068,6 +3068,97 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(scope.packetsTotal() >= 1 && scope.traceLength() >= 2, 3000);
         QCOMPARE(scope.position(), 8);
         scope.setStreamUrl({});
+
+        // 3. HTTP 503 non-2xx guard: TapScopeItem must reject error responses BEFORE framing bytes
+        QTcpServer errSrv;
+        QVERIFY(errSrv.listen(QHostAddress::LocalHost, 0));
+        QObject::connect(&errSrv, &QTcpServer::newConnection, &errSrv, [&]() {
+            QTcpSocket *sock = errSrv.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, body]() {
+                if (sock->property("sent").toBool()) return;
+                sock->setProperty("sent", true);
+                const QByteArray resp =
+                    "HTTP/1.1 503 Service Unavailable\r\n"
+                    "Content-Type: application/octet-stream\r\n"
+                    "Content-Length: " + QByteArray::number(body.size()) + "\r\n"
+                    "Connection: close\r\n\r\n" + body;
+                sock->write(resp);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+        });
+        TapScopeItem errScope;
+        errScope.setStreamUrl(QStringLiteral("http://127.0.0.1:%1/v1/taps/stream?fps=30").arg(errSrv.serverPort()));
+        QTest::qWait(250);
+        QCOMPARE(errScope.packetsTotal(), quint64(0));
+        QCOMPARE(errScope.traceLength(), 0);
+        errScope.setStreamUrl({});
+
+        // 4. DeepSeek-V4.1 think IDs (128821/128822) & ITOK-before-ITAP inThinking propagation
+        QTcpServer thinkSrv;
+        QVERIFY(thinkSrv.listen(QHostAddress::LocalHost, 0));
+
+        auto makeItok = [](std::int32_t pos, const std::vector<std::int32_t> &ids) {
+            QByteArray pkt;
+            WireItok h{};
+            h.num_tokens = static_cast<std::uint16_t>(ids.size());
+            h.pos = pos;
+            pkt.append(reinterpret_cast<const char *>(&h), sizeof(h));
+            pkt.append(reinterpret_cast<const char *>(ids.data()),
+                       static_cast<int>(ids.size() * sizeof(std::int32_t)));
+            return pkt;
+        };
+        auto makeItap = [&](std::int32_t pos, std::int32_t tokId, std::uint32_t seq, bool inThinking) {
+            QByteArray pkt;
+            WireItap h{};
+            h.seq = seq;
+            h.token_id = tokId;
+            h.pos = pos;
+            h.reserved = 0x80000000u | (inThinking ? 0x40000000u : 0u) | 700u;
+            pkt.append(reinterpret_cast<const char *>(&h), sizeof(h));
+            pkt.append(reinterpret_cast<const char *>(bf.data()), static_cast<int>(bf.size() * 2));
+            return pkt;
+        };
+
+        // Sequence:
+        //  (a) ITOK [128821, 500] at pos=10 -> DeepSeek-V4.1 <think> turns inThinking ON
+        //  (b) ITOK [128822, 501] at pos=12 -> DeepSeek-V4.1 </think> turns inThinking OFF
+        //  (c) ITOK [502] at pos=13 (plain token, starts inThinking=false) followed by
+        //      ITAP pos=13 token_id=502 with reserved inThinking=true -> must sync back onto depthHistory!
+        const QByteArray thinkBody =
+            frameBytes(makeItok(10, {128821, 500})) +
+            frameBytes(makeItok(12, {128822, 501})) +
+            frameBytes(makeItok(13, {502})) +
+            frameBytes(makeItap(13, 502, 2, true));
+
+        QObject::connect(&thinkSrv, &QTcpServer::newConnection, &thinkSrv, [&]() {
+            QTcpSocket *sock = thinkSrv.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock, thinkBody]() {
+                if (sock->property("sent").toBool()) return;
+                sock->setProperty("sent", true);
+                const QByteArray resp =
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: application/octet-stream\r\n"
+                    "Transfer-Encoding: chunked\r\n"
+                    "Connection: keep-alive\r\n\r\n" +
+                    QByteArray::number(thinkBody.size(), 16) + "\r\n" + thinkBody + "\r\n";
+                sock->write(resp);
+                sock->flush();
+            });
+        });
+
+        TapScopeItem thinkScope;
+        thinkScope.setStreamUrl(
+            QStringLiteral("http://127.0.0.1:%1/v1/taps/stream?fps=30").arg(thinkSrv.serverPort()));
+        QTRY_VERIFY_WITH_TIMEOUT(thinkScope.packetsTotal() >= 1 && thinkScope.traceLength() == 5, 3000);
+        const auto &dh = thinkScope.depthHistory();
+        QCOMPARE(dh[0].inThinking, true);   // 128821 (<think>)
+        QCOMPARE(dh[1].inThinking, true);   // 500 (inside <think>)
+        QCOMPARE(dh[2].inThinking, false);  // 128822 (</think>)
+        QCOMPARE(dh[3].inThinking, false);  // 501 (outside <think>)
+        QCOMPARE(dh[4].inThinking, true);   // 502 updated by trailing ITAP inThinking=true!
+        QCOMPARE(thinkScope.inThinkingPhase(), true);
+        thinkScope.setStreamUrl({});
     }
 
 private:

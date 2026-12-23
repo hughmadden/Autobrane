@@ -84,6 +84,15 @@ void TapStreamer::reconfigure(int32_t hidden_dim, int32_t num_taps) {
   cudaEventCreateWithFlags(&ready_event_, cudaEventDisableTiming);
 }
 
+void TapStreamer::reconfigure_host_only(int32_t hidden_dim, int32_t num_taps) {
+  free_buffers();
+  clear_recorded_flight();
+  hidden_dim_ = std::max(0, hidden_dim);
+  num_taps_ = std::clamp(num_taps, 1, 64);
+  // Intentionally avoids cudaHostAlloc / cudaStreamCreate / cudaEventCreate so remote
+  // backends keep 0 B local VRAM on co-located GPU hosts.
+}
+
 void TapStreamer::set_active_model(const std::string& model_id) {
   std::lock_guard<std::mutex> lk(rec_mu_);
   if (active_model_ != model_id) {
@@ -159,36 +168,46 @@ std::size_t TapStreamer::replay_last_flight(const std::string& expected_model) {
 }
 
 uint64_t TapStreamer::add_listener(PacketListener cb) {
+  std::lock_guard<std::mutex> dlk(demand_mu_);
   DemandCallback notify_cb;
   uint64_t id = 0;
+  bool needed = false;
   {
     std::lock_guard<std::mutex> lk(listener_mu_);
-    const bool was_empty = listeners_.empty();
     id = next_listener_id_++;
     listeners_.emplace(id, std::move(cb));
-    if (was_empty && demand_cb_) notify_cb = demand_cb_;
+    needed = !listeners_.empty();
+    notify_cb = demand_cb_;
   }
-  if (notify_cb) {
-    try {
-      notify_cb(true);
-    } catch (...) {
+  if (needed != last_notified_demand_) {
+    last_notified_demand_ = needed;
+    if (notify_cb) {
+      try {
+        notify_cb(needed);
+      } catch (...) {
+      }
     }
   }
   return id;
 }
 
 void TapStreamer::remove_listener(uint64_t id) {
+  std::lock_guard<std::mutex> dlk(demand_mu_);
   DemandCallback notify_cb;
+  bool needed = false;
   {
     std::lock_guard<std::mutex> lk(listener_mu_);
-    const bool had_any = !listeners_.empty();
     listeners_.erase(id);
-    if (had_any && listeners_.empty() && demand_cb_) notify_cb = demand_cb_;
+    needed = !listeners_.empty();
+    notify_cb = demand_cb_;
   }
-  if (notify_cb) {
-    try {
-      notify_cb(false);
-    } catch (...) {
+  if (needed != last_notified_demand_) {
+    last_notified_demand_ = needed;
+    if (notify_cb) {
+      try {
+        notify_cb(needed);
+      } catch (...) {
+      }
     }
   }
 }
@@ -199,19 +218,19 @@ std::size_t TapStreamer::listener_count() const {
 }
 
 void TapStreamer::set_demand_callback(DemandCallback cb) {
-  DemandCallback init_cb;
+  std::lock_guard<std::mutex> dlk(demand_mu_);
+  DemandCallback active_cb;
   bool needed = false;
   {
     std::lock_guard<std::mutex> lk(listener_mu_);
     demand_cb_ = std::move(cb);
-    if (demand_cb_) {
-      init_cb = demand_cb_;
-      needed = !listeners_.empty();
-    }
+    active_cb = demand_cb_;
+    needed = !listeners_.empty();
   }
-  if (init_cb && needed) {
+  last_notified_demand_ = needed;
+  if (active_cb && needed) {
     try {
-      init_cb(true);
+      active_cb(true);
     } catch (...) {
     }
   }

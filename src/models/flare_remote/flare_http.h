@@ -56,8 +56,15 @@ class FlareHttpClient {
                        const std::string& body = {}, const std::string& content_type = {},
                        long timeout_s = 0, const std::atomic<bool>* cancel = nullptr) const;
 
+  HttpResponse request_ms(const std::string& method, const std::string& url,
+                          const std::string& body = {}, const std::string& content_type = {},
+                          long timeout_ms = 0, const std::atomic<bool>* cancel = nullptr) const;
+
   nlohmann::json get_json(const std::string& url, long timeout_s = 30,
                           const std::atomic<bool>* cancel = nullptr) const;
+
+  nlohmann::json get_json_ms(const std::string& url, long timeout_ms,
+                             const std::atomic<bool>* cancel = nullptr) const;
 
   nlohmann::json post_json(const std::string& url, const nlohmann::json& payload,
                            long timeout_s = 0, const std::atomic<bool>* cancel = nullptr) const;

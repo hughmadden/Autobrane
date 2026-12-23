@@ -247,6 +247,7 @@ AutobraneServer::AutobraneServer(AutobraneConfig cfg, HardwareInventory hw)
 
   // Auto-apply active Affect steering & Lexotomy biases whenever a model loads onto GPU
   coord_.set_post_load_hook([this](const std::string& model_key, ModelBackend& backend) {
+    pmi_cache_.clear();
     const auto specs = steering_store_.active_specs(model_key);
     if (!specs.empty()) {
       const auto t0 = std::chrono::steady_clock::now();
@@ -2775,6 +2776,7 @@ void AutobraneServer::register_routes(httplib::Server& svr, const std::string& p
           (prof && !prof->steering_dir.empty()) ? prof->steering_dir : (cfg_.data_dir / "steering" / target);
       steering_store_.upsert_and_save(target, steer_dir, rec);
       const double apply_ms = apply_steering_if_loaded(target);
+      pmi_cache_.clear();
       const double total_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 

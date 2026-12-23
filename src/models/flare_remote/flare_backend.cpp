@@ -69,6 +69,16 @@ double logsumexp_vec(const std::vector<float>& vals) {
   return static_cast<double>(mx) + std::log(std::max(s, 1e-30));
 }
 
+bool is_valid_direction(const std::vector<float>& dir, int expected_h) noexcept {
+  if (static_cast<int>(dir.size()) != expected_h || expected_h <= 0) return false;
+  double n2 = 0.0;
+  for (float v : dir) {
+    if (!std::isfinite(v)) return false;
+    n2 += static_cast<double>(v) * static_cast<double>(v);
+  }
+  return std::isfinite(n2) && std::sqrt(n2) > 1e-12;
+}
+
 std::vector<std::string> make_tap_labels(const std::vector<int>& layers, int n_layers) {
   std::vector<std::string> out;
   out.reserve(layers.size());
@@ -196,6 +206,8 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
 
   // ── Lifecycle, Config & Telemetry ──────────────────────────────────────────────────────────
 
+  bool uses_local_gpu() const noexcept override { return false; }
+
   ModelInfo info() const override {
     std::shared_lock<std::shared_mutex> llk(life_mu_);
     ModelInfo mi;
@@ -246,11 +258,15 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
       last_error_.clear();
       profile_ = cfg;
       http_.set_config(resolve_http_config(cfg));
-      if (auto it = cfg.extra.find("flare_lora_slot"); it != cfg.extra.end() && !it->second.empty()) {
-        try {
-          configured_lora_slot_ = std::max(0, std::stoi(it->second));
-        } catch (...) {
-          configured_lora_slot_ = 0;
+      {
+        std::lock_guard<std::mutex> clk(ctrl_mu_);
+        if (auto it = cfg.extra.find("flare_lora_slot");
+            it != cfg.extra.end() && !it->second.empty()) {
+          try {
+            configured_lora_slot_ = std::max(0, std::stoi(it->second));
+          } catch (...) {
+            configured_lora_slot_ = 0;
+          }
         }
       }
       vision_enabled_ = cfg.enable_vision;
@@ -262,13 +278,18 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
       const auto hc = http_.config();
       const json info_j = http_.get_json(hc.admin_url + "/admin/observatory/info", 30);
 
-      // Optional inference endpoint verification (/v1/models)
-      std::string discovered_v1_model;
+      // Inference endpoint verification (/v1/models): collect all served aliases/IDs so raw
+      // internal manifest model_id never shadows a locked --model-alias.
+      std::vector<std::string> v1_models;
       try {
         const json models_j = http_.get_json(hc.base_url + "/v1/models", 15);
-        if (models_j.contains("data") && models_j["data"].is_array() && !models_j["data"].empty() &&
-            models_j["data"][0].contains("id") && models_j["data"][0]["id"].is_string()) {
-          discovered_v1_model = models_j["data"][0]["id"].get<std::string>();
+        if (models_j.contains("data") && models_j["data"].is_array()) {
+          for (const auto& item : models_j["data"]) {
+            if (item.is_object() && item.contains("id") && item["id"].is_string()) {
+              const std::string id = item["id"].get<std::string>();
+              if (!id.empty()) v1_models.push_back(id);
+            }
+          }
         }
       } catch (const std::exception& ex) {
         spdlog::warn("[flare_remote] /v1/models probe warning ({}): {}", hc.base_url, ex.what());
@@ -276,7 +297,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
 
       {
         std::unique_lock<std::shared_mutex> llk(life_mu_);
-        ingest_info_json_locked(info_j, discovered_v1_model);
+        ingest_info_json_locked(info_j, v1_models);
       }
 
       if (progress) progress(0.45, "Loading optional R/S-Lens pack and special token IDs");
@@ -339,8 +360,24 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     }
     special_tokens_primed_ = false;
     selfie_prompt_primed_ = false;
+    has_last_generation_ = false;
+    last_history_tokenized_ = false;
+    last_prompt_ = Prompt{};
+    last_full_reasoning_.clear();
+    last_full_text_.clear();
     last_prompt_ids_.clear();
     last_gen_ids_.clear();
+    {
+      std::lock_guard<std::mutex> tlk(tel_mu_);
+      has_remote_tel_cache_ = false;
+      cached_remote_active_reqs_ = 0;
+      cached_remote_kv_used_ = 0;
+      cached_remote_kv_max_ = 0;
+      cached_remote_lora_vram_ = 0;
+      cached_remote_lora_present_ = false;
+      cached_remote_lora_name_.clear();
+      cached_remote_lora_scale_ = 0.0f;
+    }
     loaded_.store(false, std::memory_order_release);
     state_str_ = "unloaded";
   }
@@ -365,8 +402,10 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     snap.last_prefill_tps = last_prefill_tps_.load(std::memory_order_relaxed);
     snap.last_decode_tps = last_decode_tps_.load(std::memory_order_relaxed);
 
+    int target_lora_slot = 0;
     {
       std::lock_guard<std::mutex> clk(ctrl_mu_);
+      target_lora_slot = configured_lora_slot_;
       snap.active_steering_count = count_active_steering_locked();
       snap.active_sculpt_lock_count = static_cast<int>(sculpt_locks_.size());
       snap.lora_loaded = lora_status_.loaded;
@@ -376,37 +415,71 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
       snap.lora_vram_bytes = lora_status_.vram_bytes;
     }
 
-    // Lightweight live refresh from Flare /admin/observatory/info when loaded and idle.
+    // Cached non-blocking refresh from Flare /admin/observatory/info (2 s TTL, 1.5 s timeout,
+    // skipped while busy so /status polling never blocks behind active generations).
     if (snap.loaded) {
-      try {
-        const auto hc = http_.config();
-        const json info_j = http_.get_json(hc.admin_url + "/admin/observatory/info", 5);
-        snap.active_requests =
-            std::max(snap.active_requests, info_j.value("active_requests", 0));
-        snap.kv_used_tokens = info_j.value("kv_used_tokens", snap.kv_used_tokens);
-        snap.kv_max_tokens = info_j.value("kv_max_tokens", snap.kv_max_tokens);
-        if (info_j.contains("overlays") && info_j["overlays"].is_object() &&
-            info_j["overlays"].contains("loras") && info_j["overlays"]["loras"].is_object()) {
-          const auto& lj = info_j["overlays"]["loras"];
-          if (lj.contains("vram_bytes") && lj["vram_bytes"].is_number_unsigned()) {
-            const auto total_vb = lj["vram_bytes"].get<std::size_t>();
-            if (snap.lora_loaded && snap.lora_vram_bytes == 0) snap.lora_vram_bytes = total_vb;
-          }
-          if (lj.contains("loras") && lj["loras"].is_array() && !snap.lora_loaded &&
-              !lj["loras"].empty()) {
-            for (const auto& item : lj["loras"]) {
-              if (item.value("slot", -1) == configured_lora_slot_) {
-                snap.lora_loaded = true;
-                snap.lora_name = item.value("name", "");
-                snap.lora_scale = item.value("scale", 1.0f);
-                snap.lora_mode = "runtime";
-                snap.lora_vram_bytes = item.value("active_tensor_bytes", std::size_t{0});
-                break;
+      constexpr auto kTelCacheTtl = std::chrono::seconds(2);
+      const auto now = std::chrono::steady_clock::now();
+      bool need_refresh = false;
+      {
+        std::lock_guard<std::mutex> tlk(tel_mu_);
+        if (!snap.busy && (!has_remote_tel_cache_ || (now - last_remote_tel_at_) >= kTelCacheTtl)) {
+          need_refresh = true;
+        }
+      }
+      if (need_refresh) {
+        try {
+          const auto hc = http_.config();
+          const json info_j = http_.get_json_ms(hc.admin_url + "/admin/observatory/info", 1500);
+          std::lock_guard<std::mutex> tlk(tel_mu_);
+          cached_remote_active_reqs_ = info_j.value("active_requests", 0);
+          cached_remote_kv_used_ = info_j.value("kv_used_tokens", snap.kv_used_tokens);
+          cached_remote_kv_max_ = info_j.value("kv_max_tokens", snap.kv_max_tokens);
+          cached_remote_lora_vram_ = 0;
+          cached_remote_lora_present_ = false;
+          cached_remote_lora_name_.clear();
+          cached_remote_lora_scale_ = 0.0f;
+          if (info_j.contains("overlays") && info_j["overlays"].is_object() &&
+              info_j["overlays"].contains("loras") && info_j["overlays"]["loras"].is_object()) {
+            const auto& lj = info_j["overlays"]["loras"];
+            if (lj.contains("vram_bytes") && lj["vram_bytes"].is_number_unsigned()) {
+              cached_remote_lora_vram_ = lj["vram_bytes"].get<std::size_t>();
+            }
+            if (lj.contains("loras") && lj["loras"].is_array()) {
+              for (const auto& item : lj["loras"]) {
+                if (item.value("slot", -1) == target_lora_slot) {
+                  cached_remote_lora_present_ = true;
+                  cached_remote_lora_name_ = item.value("name", "");
+                  cached_remote_lora_scale_ = item.value("scale", 1.0f);
+                  const auto item_vb = item.value("active_tensor_bytes", std::size_t{0});
+                  if (item_vb > 0) cached_remote_lora_vram_ = item_vb;
+                  break;
+                }
               }
             }
           }
+          last_remote_tel_at_ = std::chrono::steady_clock::now();
+          has_remote_tel_cache_ = true;
+        } catch (...) {
+          std::lock_guard<std::mutex> tlk(tel_mu_);
+          last_remote_tel_at_ = std::chrono::steady_clock::now();
         }
-      } catch (...) {
+      }
+
+      std::lock_guard<std::mutex> tlk(tel_mu_);
+      if (has_remote_tel_cache_) {
+        snap.active_requests = std::max(snap.active_requests, cached_remote_active_reqs_);
+        snap.kv_used_tokens = cached_remote_kv_used_;
+        snap.kv_max_tokens = cached_remote_kv_max_;
+        if (snap.lora_loaded && snap.lora_vram_bytes == 0 && cached_remote_lora_vram_ > 0) {
+          snap.lora_vram_bytes = cached_remote_lora_vram_;
+        } else if (!snap.lora_loaded && cached_remote_lora_present_) {
+          snap.lora_loaded = true;
+          snap.lora_name = cached_remote_lora_name_;
+          snap.lora_scale = cached_remote_lora_scale_;
+          snap.lora_mode = "runtime";
+          snap.lora_vram_bytes = cached_remote_lora_vram_;
+        }
       }
     }
     return snap;
@@ -446,8 +519,21 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     const std::string endpoint =
         hc.base_url + (use_chat ? "/v1/chat/completions" : "/v1/completions");
 
+    int lora_slot = -1;
+    float lora_scale = 0.0f;
+    std::string lora_alias;
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      lora_slot = active_lora_slot_;
+      lora_scale = active_lora_scale_;
+      lora_alias = active_lora_alias_;
+    }
+    const bool lora_active = (lora_slot >= 0 && std::fabs(lora_scale) > 1e-6f);
+    const std::string model_for_req =
+        (lora_active && !lora_alias.empty()) ? lora_alias : effective_base_model_id_locked();
+
     json req = {
-        {"model", effective_model_id_locked()},
+        {"model", model_for_req},
         {"stream", true},
         {"stream_options", {{"include_usage", true}}},
         {"max_tokens", std::max(1, params.max_new_tokens)},
@@ -497,7 +583,14 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
       req["prompt"] = prompt.raw_text;
     }
 
-    append_active_lora_core_params(req);
+    // Only pass raw core_parameters when no dynamic LoRA alias is bound (locked aliases forbid
+    // caller-supplied core_parameters; PATCH /admin/loras/{name} already updated the alias scale).
+    if (lora_active && lora_alias.empty()) {
+      req["core_parameters"] = {
+          {"lora_slot", lora_slot},
+          {"lora_scale", lora_scale},
+      };
+    }
 
     GenerateStats stats;
     const auto t0 = std::chrono::steady_clock::now();
@@ -610,26 +703,18 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
       last_decode_tps_.store(stats.decode_tps(), std::memory_order_relaxed);
     }
 
-    // Record last prompt & generated token IDs so `branch_steer()` works immediately after generate().
+    // Store raw prompt & generated text cheaply; branch_steer() tokenizes lazily on demand
+    // so normal generate() incurs zero extra /render_chat or /tokenize roundtrips.
+    has_last_generation_ = true;
+    last_history_tokenized_ = false;
+    last_prompt_ = prompt;
+    last_full_reasoning_ = stats.full_reasoning;
+    last_full_text_ = stats.full_text;
     last_sampling_ = params.sampling;
-    try {
-      last_prompt_ids_ = tokenize_prompt_locked(prompt);
-      if (stats.prompt_tokens == 0) {
-        stats.prompt_tokens = static_cast<int>(last_prompt_ids_.size());
-      }
-      last_gen_ids_.clear();
-      if (!stats.full_reasoning.empty()) {
-        if (think_start_id_ >= 0) last_gen_ids_.push_back(think_start_id_);
-        const auto r_ids = tokenize_remote_locked(stats.full_reasoning, false, false);
-        last_gen_ids_.insert(last_gen_ids_.end(), r_ids.begin(), r_ids.end());
-        if (think_end_id_ >= 0) last_gen_ids_.push_back(think_end_id_);
-      }
-      if (!stats.full_text.empty()) {
-        const auto t_ids = tokenize_remote_locked(stats.full_text, false, false);
-        last_gen_ids_.insert(last_gen_ids_.end(), t_ids.begin(), t_ids.end());
-      }
-    } catch (const std::exception& ex) {
-      spdlog::debug("[flare_remote] Post-generate token history capture skipped: {}", ex.what());
+    last_prompt_ids_.clear();
+    last_gen_ids_.clear();
+    if (stats.prompt_tokens == 0 && !prompt.token_ids.empty()) {
+      stats.prompt_tokens = static_cast<int>(prompt.token_ids.size());
     }
     return stats;
   }
@@ -867,7 +952,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     const std::size_t total_p = req.prompts.size();
     if (total_p == 0) return batch;
 
-    const std::size_t chunk_sz = all_tokens ? 8 : 16;
+    const std::size_t chunk_sz = all_tokens ? 1 : 16;
     const auto hc = http_.config();
 
     for (std::size_t start = 0; start < total_p; start += chunk_sz) {
@@ -1103,6 +1188,25 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     ensure_loaded_locked();
     ActiveReqGuard req_guard(active_reqs_);
 
+    if (!last_history_tokenized_) {
+      if (!has_last_generation_) {
+        throw std::runtime_error("branch_steer: no previous generation recorded yet");
+      }
+      last_prompt_ids_ = tokenize_prompt_locked(last_prompt_);
+      last_gen_ids_.clear();
+      if (!last_full_reasoning_.empty()) {
+        if (think_start_id_ >= 0) last_gen_ids_.push_back(think_start_id_);
+        const auto r_ids = tokenize_remote_locked(last_full_reasoning_, false, false);
+        last_gen_ids_.insert(last_gen_ids_.end(), r_ids.begin(), r_ids.end());
+        if (think_end_id_ >= 0) last_gen_ids_.push_back(think_end_id_);
+      }
+      if (!last_full_text_.empty()) {
+        const auto t_ids = tokenize_remote_locked(last_full_text_, false, false);
+        last_gen_ids_.insert(last_gen_ids_.end(), t_ids.begin(), t_ids.end());
+      }
+      last_history_tokenized_ = true;
+    }
+
     if (last_prompt_ids_.empty()) {
       throw std::runtime_error("branch_steer: no previous generation recorded yet");
     }
@@ -1116,13 +1220,14 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
 
     json pins_json = json::array();
     for (const auto& pin : req.pins) {
-      if (static_cast<int>(pin.direction.size()) != hidden_dim_ ||
+      if (!is_valid_direction(pin.direction, hidden_dim_) || !std::isfinite(pin.strength) ||
           std::fabs(pin.strength) <= 1e-7f) {
         continue;
       }
       const int l0 = std::clamp(pin.layer_start, 0, num_layers_ - 1);
       const int l1 =
           (pin.layer_end < 0) ? (num_layers_ - 1) : std::clamp(pin.layer_end, l0, num_layers_ - 1);
+      const float span_scale = 1.0f / std::sqrt(static_cast<float>(std::max(1, l1 - l0 + 1)));
       if (pin.directional_ablate) {
         const float beta = std::clamp(std::abs(pin.strength), 0.0f, 1.5f);
         pins_json.push_back({
@@ -1134,6 +1239,14 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
             {"positive_only", true},
             {"betas", json::array({beta, beta, beta, beta})},
         });
+        pins_json.push_back({
+            {"kind", "additive"},
+            {"mode", "rms_matched"},
+            {"layer_start", l0},
+            {"layer_end", l1},
+            {"streams", json::array({pin.direction, pin.direction, pin.direction, pin.direction})},
+            {"scale", -std::abs(pin.strength) * span_scale},
+        });
       } else {
         pins_json.push_back({
             {"kind", "additive"},
@@ -1141,7 +1254,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
             {"layer_start", l0},
             {"layer_end", l1},
             {"streams", json::array({pin.direction, pin.direction, pin.direction, pin.direction})},
-            {"scale", pin.strength},
+            {"scale", pin.strength * span_scale},
         });
       }
     }
@@ -1657,6 +1770,9 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
 
     std::lock_guard<std::mutex> clk(ctrl_mu_);
     active_lora_scale_ = resp.value("scale", clamped);
+    if (resp.contains("alias") && resp["alias"].is_string()) {
+      active_lora_alias_ = resp["alias"].get<std::string>();
+    }
     lora_status_.scale = active_lora_scale_;
     lora_status_.active = std::fabs(active_lora_scale_) > 1e-6f;
     return lora_status_;
@@ -1701,19 +1817,32 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     }
   }
 
-  std::string effective_model_id_locked() const {
+  std::string effective_base_model_id_locked() const {
     auto it = profile_.extra.find("flare_model");
     if (it != profile_.extra.end() && !it->second.empty()) return it->second;
     if (!remote_model_id_.empty()) return remote_model_id_;
     return profile_.model_id.empty() ? "deepseek-v4.1-flash" : profile_.model_id;
   }
 
-  void ingest_info_json_locked(const json& info_j, const std::string& discovered_v1_model) {
-    if (info_j.contains("model_id") && info_j["model_id"].is_string() &&
-        !info_j["model_id"].get<std::string>().empty()) {
-      remote_model_id_ = info_j["model_id"].get<std::string>();
-    } else if (!discovered_v1_model.empty()) {
-      remote_model_id_ = discovered_v1_model;
+  void ingest_info_json_locked(const json& info_j, const std::vector<std::string>& v1_models) {
+    const std::string info_model_id =
+        (info_j.contains("model_id") && info_j["model_id"].is_string())
+            ? info_j["model_id"].get<std::string>()
+            : std::string();
+    auto in_v1_models = [&](const std::string& id) {
+      return !id.empty() &&
+             std::find(v1_models.begin(), v1_models.end(), id) != v1_models.end();
+    };
+    if (!v1_models.empty()) {
+      if (in_v1_models(profile_.model_id)) {
+        remote_model_id_ = profile_.model_id;
+      } else if (in_v1_models(info_model_id)) {
+        remote_model_id_ = info_model_id;
+      } else {
+        remote_model_id_ = v1_models.front();
+      }
+    } else if (!info_model_id.empty()) {
+      remote_model_id_ = info_model_id;
     } else if (!profile_.model_id.empty()) {
       remote_model_id_ = profile_.model_id;
     }
@@ -1795,10 +1924,15 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
         lora_status_.supported = lora_supported_;
         lora_status_.live_scale_supported = lora_supported_;
         if (ov["loras"].contains("loras") && ov["loras"]["loras"].is_array()) {
+          bool found_slot = false;
           for (const auto& item : ov["loras"]["loras"]) {
             if (item.value("slot", -1) == configured_lora_slot_) {
               active_lora_slot_ = configured_lora_slot_;
               active_lora_name_ = item.value("name", "");
+              active_lora_alias_ =
+                  (item.contains("alias") && item["alias"].is_string())
+                      ? item["alias"].get<std::string>()
+                      : std::string();
               active_lora_scale_ = item.value("scale", 1.0f);
               lora_status_.loaded = true;
               lora_status_.name = active_lora_name_;
@@ -1806,11 +1940,35 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
               lora_status_.active = std::fabs(active_lora_scale_) > 1e-6f;
               lora_status_.rank = item.value("max_rank", 0);
               lora_status_.vram_bytes = item.value("active_tensor_bytes", std::size_t{0});
+              found_slot = true;
               break;
             }
           }
+          if (!found_slot) {
+            active_lora_slot_ = -1;
+            active_lora_name_.clear();
+            active_lora_alias_.clear();
+            active_lora_scale_ = 0.0f;
+            lora_status_.loaded = false;
+            lora_status_.active = false;
+            lora_status_.name.clear();
+            lora_status_.scale = 0.0f;
+            lora_status_.vram_bytes = 0;
+          }
         }
       }
+    }
+    {
+      std::lock_guard<std::mutex> tlk(tel_mu_);
+      cached_remote_active_reqs_ = info_j.value("active_requests", 0);
+      cached_remote_kv_used_ = kv_used_tokens_;
+      cached_remote_kv_max_ = kv_max_tokens_;
+      cached_remote_lora_vram_ = 0;
+      cached_remote_lora_present_ = false;
+      cached_remote_lora_name_.clear();
+      cached_remote_lora_scale_ = 0.0f;
+      last_remote_tel_at_ = std::chrono::steady_clock::now();
+      has_remote_tel_cache_ = true;
     }
   }
 
@@ -1923,16 +2081,6 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
           token_text_cache_[missing[i]] = pieces[i].get<std::string>();
         }
       }
-    }
-  }
-
-  void append_active_lora_core_params(json& req) const {
-    std::lock_guard<std::mutex> clk(ctrl_mu_);
-    if (active_lora_slot_ >= 0 && std::fabs(active_lora_scale_) > 1e-6f) {
-      req["core_parameters"] = {
-          {"lora_slot", active_lora_slot_},
-          {"lora_scale", active_lora_scale_},
-      };
     }
   }
 
@@ -2074,25 +2222,21 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     const std::vector<float> zeros(static_cast<std::size_t>(H), 0.0f);
 
     auto push_entry = [&](const std::vector<float>& dir, float strength, int l_start, int l_end,
-                          uint32_t stream_mask, bool rms_matched, bool ablate) {
-      if (static_cast<int>(dir.size()) != H || std::fabs(strength) <= 1e-7f) return;
+                          uint32_t stream_mask, bool rms_distributed, bool ablate,
+                          bool paired_repulsion) {
+      if (!is_valid_direction(dir, H) || !std::isfinite(strength) ||
+          std::fabs(strength) <= 1e-7f) {
+        return;
+      }
       const int l0 = std::clamp(l_start, 0, L - 1);
       const int l1 = (l_end < 0) ? (L - 1) : std::clamp(l_end, l0, L - 1);
+      const float span_scale =
+          rms_distributed ? (1.0f / std::sqrt(static_cast<float>(std::max(1, l1 - l0 + 1)))) : 1.0f;
       uint32_t mask4 = stream_mask & 0xFu;
       if (mask4 == 0u) mask4 = 0xFu;
 
-      if (ablate) {
-        const float beta = std::clamp(std::abs(strength), 0.0f, 1.5f);
-        ablations.push_back({
-            {"direction", dir},
-            {"layer_start", l0},
-            {"layer_end", l1},
-            {"stream_mask", mask4},
-            {"positive_only", true},
-            {"betas", json::array({beta, beta, beta, beta})},
-        });
-      } else {
-        const std::string mode = rms_matched ? "rms_matched" : "plain";
+      auto emit_additives = [&](float eff_scale, bool use_rms_matched) {
+        const std::string mode = use_rms_matched ? "rms_matched" : "plain";
         int active_bits = 0;
         int single_stream = 0;
         for (int s = 0; s < 4; ++s) {
@@ -2108,7 +2252,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
                 {"mode", mode},
                 {"stream", single_stream},
                 {"vector", dir},
-                {"scale", strength},
+                {"scale", eff_scale},
             });
           } else {
             json streams = json::array();
@@ -2119,20 +2263,37 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
                 {"layer", l},
                 {"mode", mode},
                 {"streams", std::move(streams)},
-                {"scale", strength},
+                {"scale", eff_scale},
             });
           }
         }
+      };
+
+      if (ablate) {
+        const float beta = std::clamp(std::abs(strength), 0.0f, 1.5f);
+        ablations.push_back({
+            {"direction", dir},
+            {"layer_start", l0},
+            {"layer_end", l1},
+            {"stream_mask", mask4},
+            {"positive_only", true},
+            {"betas", json::array({beta, beta, beta, beta})},
+        });
+        if (paired_repulsion) {
+          emit_additives(-std::abs(strength) * span_scale, /*use_rms_matched=*/true);
+        }
+      } else {
+        emit_additives(strength * span_scale, /*use_rms_matched=*/rms_distributed);
       }
     };
 
     for (const auto& sp : specs) {
       push_entry(sp.direction, sp.strength, sp.layer_start, sp.layer_end, sp.stream_mask,
-                 sp.rms_distributed, sp.directional_ablate);
+                 sp.rms_distributed, sp.directional_ablate, /*paired_repulsion=*/false);
     }
     for (const auto& lk : locks) {
-      push_entry(lk.direction, lk.strength, lk.layer_start, lk.layer_end, 0xFu, true,
-                 lk.directional_ablate);
+      push_entry(lk.direction, lk.strength, lk.layer_start, lk.layer_end, 0xFu,
+                 /*rms_distributed=*/true, lk.directional_ablate, /*paired_repulsion=*/true);
     }
 
     const auto hc = http_.config();
@@ -2193,7 +2354,11 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     }
 
     const std::string adapter_name = sanitize_flare_adapter_name(desc.name);
-    const int target_slot = configured_lora_slot_;
+    int target_slot = 0;
+    {
+      std::lock_guard<std::mutex> clk(ctrl_mu_);
+      target_slot = configured_lora_slot_;
+    }
     const float clamped_scale = std::clamp(spec.scale, -4.0f, 4.0f);
     const auto hc = http_.config();
 
@@ -2216,19 +2381,42 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     }
 
     std::string alias;
+    bool explicit_alias = false;
     if (auto it = profile_.extra.find("flare_lora_alias"); it != profile_.extra.end()) {
       alias = it->second;
+      explicit_alias = true;
+    } else {
+      alias = "autobrane-lora-slot-" + std::to_string(target_slot);
     }
 
-    const json resp = http_.post_multipart_lora(hc.admin_url + "/admin/loras", adapter_name,
-                                                target_slot, clamped_scale, alias, weights_path,
-                                                cfg_path, 180);
+    json resp;
+    try {
+      resp = http_.post_multipart_lora(hc.admin_url + "/admin/loras", adapter_name, target_slot,
+                                       clamped_scale, alias, weights_path, cfg_path, 180);
+    } catch (const std::exception& ex) {
+      const std::string msg = ex.what();
+      const bool missing_core_params =
+          !explicit_alias && !alias.empty() &&
+          (msg.find("core_parameters") != std::string::npos ||
+           msg.find("lora_slot") != std::string::npos ||
+           msg.find("publishing a LoRA model alias") != std::string::npos);
+      if (!missing_core_params) throw;
+      spdlog::warn("[flare_remote] Dynamic LoRA alias unsupported by core ({}); retrying without alias",
+                   msg);
+      alias.clear();
+      resp = http_.post_multipart_lora(hc.admin_url + "/admin/loras", adapter_name, target_slot,
+                                       clamped_scale, alias, weights_path, cfg_path, 180);
+    }
     const double load_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
     std::lock_guard<std::mutex> clk(ctrl_mu_);
     active_lora_slot_ = resp.value("slot", target_slot);
     active_lora_name_ = resp.value("name", adapter_name);
+    active_lora_alias_ =
+        (resp.contains("alias") && resp["alias"].is_string())
+            ? resp["alias"].get<std::string>()
+            : std::string();
     active_lora_scale_ = resp.value("scale", clamped_scale);
 
     LoraStatus st;
@@ -2280,6 +2468,7 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
     std::lock_guard<std::mutex> clk(ctrl_mu_);
     active_lora_slot_ = -1;
     active_lora_name_.clear();
+    active_lora_alias_.clear();
     active_lora_scale_ = 0.0f;
     lora_status_ = LoraStatus{};
     lora_status_.supported = lora_supported_;
@@ -2444,11 +2633,24 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
   int configured_lora_slot_ = 0;
   int active_lora_slot_ = -1;
   std::string active_lora_name_;
+  std::string active_lora_alias_;
   float active_lora_scale_ = 0.0f;
   LoraStatus lora_status_;
   std::vector<SteeringSpec> steering_specs_;
   std::vector<SculptLockSpec> sculpt_locks_;
   LexotomySpec lexotomy_;
+
+  // Cached remote /admin/observatory/info telemetry (2 s TTL)
+  mutable std::mutex tel_mu_;
+  mutable std::chrono::steady_clock::time_point last_remote_tel_at_{};
+  mutable bool has_remote_tel_cache_ = false;
+  mutable int cached_remote_active_reqs_ = 0;
+  mutable int cached_remote_kv_used_ = 0;
+  mutable int cached_remote_kv_max_ = 0;
+  mutable std::size_t cached_remote_lora_vram_ = 0;
+  mutable bool cached_remote_lora_present_ = false;
+  mutable std::string cached_remote_lora_name_;
+  mutable float cached_remote_lora_scale_ = 0.0f;
 
   // Cached special / SelfIE tokens & token-text LRU
   bool special_tokens_primed_ = false;
@@ -2462,7 +2664,12 @@ class FlareBackend final : public ModelBackend, public LoraExtension {
   int32_t selfie_nl_id_ = -1;
   mutable std::unordered_map<int32_t, std::string> token_text_cache_;
 
-  // History for branch_steer
+  // Lazy history for branch_steer
+  bool has_last_generation_ = false;
+  bool last_history_tokenized_ = false;
+  Prompt last_prompt_;
+  std::string last_full_reasoning_;
+  std::string last_full_text_;
   std::vector<int32_t> last_prompt_ids_;
   std::vector<int32_t> last_gen_ids_;
   SamplingParams last_sampling_;

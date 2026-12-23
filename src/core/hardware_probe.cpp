@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <thread>
@@ -11,6 +12,19 @@
 namespace autobrane {
 
 namespace {
+
+bool local_gpu_disabled() noexcept {
+  if (const char* v = std::getenv("AUTOBRANE_DISABLE_LOCAL_GPU"); v && *v) {
+    return std::strcmp(v, "0") != 0 && std::strcmp(v, "false") != 0 &&
+           std::strcmp(v, "FALSE") != 0;
+  }
+#if defined(AUTOBRANE_ENABLE_FLARE) && defined(AUTOBRANE_HAS_LOCAL_GPU_BACKENDS) && \
+    (AUTOBRANE_HAS_LOCAL_GPU_BACKENDS == 0)
+  return true;
+#else
+  return false;
+#endif
+}
 
 void read_host_ram(std::size_t& total_bytes, std::size_t& avail_bytes) {
   total_bytes = 0;
@@ -30,12 +44,16 @@ void read_host_ram(std::size_t& total_bytes, std::size_t& avail_bytes) {
 }  // namespace
 
 HardwareInventory probe_hardware(int preferred_primary, int preferred_sidecar) {
-  // Ensure deterministic PCI bus ordering across all backends and config files.
-  setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID", 0);
-
   HardwareInventory inv;
   read_host_ram(inv.host_ram_total_bytes, inv.host_ram_avail_bytes);
   inv.cpu_threads = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+
+  if (local_gpu_disabled()) {
+    return inv;
+  }
+
+  // Ensure deterministic PCI bus ordering across all backends and config files.
+  setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID", 0);
 
   int count = 0;
   if (cudaGetDeviceCount(&count) != cudaSuccess || count <= 0) {
@@ -126,6 +144,7 @@ HardwareInventory probe_hardware(int preferred_primary, int preferred_sidecar) {
 
 void refresh_vram_free(HardwareInventory& inv) {
   read_host_ram(inv.host_ram_total_bytes, inv.host_ram_avail_bytes);
+  if (inv.gpus.empty() || local_gpu_disabled()) return;
   int prev = -1;
   cudaGetDevice(&prev);
   for (auto& g : inv.gpus) {

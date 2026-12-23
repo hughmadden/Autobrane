@@ -91,7 +91,7 @@ class VRAMCoordinator {
     if (!b->is_loaded() || active_model_id() != canonical) {
       return TryLoadedStatus::NotLoaded;
     }
-    bind_primary_device();
+    if (b->uses_local_gpu()) bind_primary_device();
     fn(*b);
     return TryLoadedStatus::Ok;
   }
@@ -102,14 +102,13 @@ class VRAMCoordinator {
     std::string canonical = model_key;
     if (const auto prof = model_profile(model_key)) canonical = prof->id;
     for (int attempt = 0; attempt < 3; ++attempt) {
-      bind_primary_device();
       ModelBackend* b = ensure_loaded(model_key, reason);
       std::unique_lock<std::mutex> exec_lk(exec_mu_);
       if (!b || !b->is_loaded() || active_model_id() != canonical) {
         exec_lk.unlock();
         continue;
       }
-      bind_primary_device();
+      if (b->uses_local_gpu()) bind_primary_device();
       active_cancel_.store(false);
       return fn(*b, active_cancel_);
     }

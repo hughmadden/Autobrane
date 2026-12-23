@@ -100,12 +100,14 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
   std::optional<ProfileConfig> profile_opt = model_profile(model_key);
   const std::string canonical = profile_opt ? profile_opt->id : model_key;
 
-  bind_primary_device();
   std::lock_guard<std::mutex> lk(swap_mu_);
   auto it = backends_.find(canonical);
   if (it == backends_.end() || !it->second) {
     throw std::runtime_error("Unknown or unregistered model backend: " + model_key);
   }
+
+  const bool target_uses_gpu = it->second->uses_local_gpu();
+  if (target_uses_gpu) bind_primary_device();
 
   if (active_key_ == canonical && it->second->is_loaded()) {
     return it->second.get();
@@ -127,30 +129,35 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
     // 1. Force-cancel and strictly unload any other loaded backend
     if (!active_key_.empty() && active_key_ != canonical) {
       if (cfg_.force_unload) cancel_active_generation();
-      std::lock_guard<std::mutex> el(exec_mu_);
-      auto prev_it = backends_.find(active_key_);
-      if (prev_it != backends_.end() && prev_it->second && prev_it->second->is_loaded()) {
-        spdlog::info("[VRAMCoordinator] Unloading {} before loading {} ({})",
-                     active_key_, canonical, reason);
-        prev_it->second->set_tap_streamer(nullptr);
-        if (tap_streamer_) {
-          tap_streamer_->set_active_model("");
-          tap_streamer_->reconfigure(0, 0);
-        }
-        prev_it->second->unload();
-      }
+      bool prev_used_gpu = false;
       {
-        std::lock_guard<std::mutex> sl(state_mu_);
-        active_key_.clear();
+        std::lock_guard<std::mutex> el(exec_mu_);
+        auto prev_it = backends_.find(active_key_);
+        if (prev_it != backends_.end() && prev_it->second && prev_it->second->is_loaded()) {
+          prev_used_gpu = prev_it->second->uses_local_gpu();
+          if (prev_used_gpu) bind_primary_device();
+          spdlog::info("[VRAMCoordinator] Unloading {} before loading {} ({})",
+                       active_key_, canonical, reason);
+          prev_it->second->set_tap_streamer(nullptr);
+          if (tap_streamer_) {
+            tap_streamer_->set_active_model("");
+            tap_streamer_->reconfigure_host_only(0, 0);
+          }
+          prev_it->second->unload();
+        }
+        {
+          std::lock_guard<std::mutex> sl(state_mu_);
+          active_key_.clear();
+        }
       }
-      verify_zero_vram_after_unload();
+      if (prev_used_gpu) verify_zero_vram_after_unload();
     }
 
     // 2. Load the requested backend using live hardware inventory & latest ProfileConfig
     HardwareInventory hw_for_load;
     {
       std::lock_guard<std::mutex> hlk(hw_mu_);
-      refresh_vram_free(hw_);
+      if (target_uses_gpu) refresh_vram_free(hw_);
       hw_for_load = hw_;
     }
     profile_opt = model_profile(canonical);
@@ -162,10 +169,14 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
 
     // 3. Re-attach shared TapStreamer & apply any armed sculpt locks (e.g. ported from Xenobrane tab!)
     if (tap_streamer_) {
-      if (hw_.has_primary_gpu()) cudaSetDevice(hw_.primary_device);
       const auto mi = it->second->info();
       const int nt = mi.default_tap_layers.empty() ? 4 : static_cast<int>(mi.default_tap_layers.size());
-      if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
+      if (target_uses_gpu) {
+        if (hw_.has_primary_gpu()) cudaSetDevice(hw_.primary_device);
+        if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
+      } else {
+        tap_streamer_->reconfigure_host_only(mi.hidden_dim, nt);
+      }
       tap_streamer_->set_active_model(canonical);
       it->second->set_tap_streamer(tap_streamer_);
     }
@@ -208,7 +219,7 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
     spdlog::error("[VRAMCoordinator] Failed loading {}: {}", canonical, ex.what());
     try {
       it->second->unload();
-      verify_zero_vram_after_unload();
+      if (target_uses_gpu) verify_zero_vram_after_unload();
     } catch (...) {
     }
     {
@@ -235,7 +246,6 @@ ModelBackend* VRAMCoordinator::ensure_loaded(const std::string& model_key,
 }
 
 void VRAMCoordinator::unload_all(const std::string& reason) {
-  bind_primary_device();
   std::lock_guard<std::mutex> lk(swap_mu_);
   const auto t0 = std::chrono::steady_clock::now();
   if (cfg_.force_unload) cancel_active_generation();
@@ -246,19 +256,23 @@ void VRAMCoordinator::unload_all(const std::string& reason) {
     active_op_ = "unload_all (" + reason + ")";
   }
 
-  bool unloaded_any = false;
+  bool unloaded_gpu_backend = false;
   {
     std::lock_guard<std::mutex> el(exec_mu_);
     for (auto& [k, b] : backends_) {
       if (b && b->is_loaded()) {
+        const bool used_gpu = b->uses_local_gpu();
+        if (used_gpu) {
+          bind_primary_device();
+          unloaded_gpu_backend = true;
+        }
         spdlog::info("[VRAMCoordinator] Unloading {} ({})", k, reason);
         b->set_tap_streamer(nullptr);
         if (tap_streamer_) {
           tap_streamer_->set_active_model("");
-          tap_streamer_->reconfigure(0, 0);
+          tap_streamer_->reconfigure_host_only(0, 0);
         }
         b->unload();
-        unloaded_any = true;
       }
     }
     {
@@ -266,7 +280,7 @@ void VRAMCoordinator::unload_all(const std::string& reason) {
       active_key_.clear();
     }
   }
-  if (unloaded_any) verify_zero_vram_after_unload();
+  if (unloaded_gpu_backend) verify_zero_vram_after_unload();
   {
     std::map<std::string, TelemetrySnapshot> fresh;
     for (const auto& [k, b] : backends_) {
@@ -408,13 +422,14 @@ std::vector<SculptLockSpec> VRAMCoordinator::armed_sculpt_locks(
 bool VRAMCoordinator::apply_loop_passes(const std::string& model_key, int passes) {
   std::optional<ProfileConfig> profile_opt = model_profile(model_key);
   const std::string canonical = profile_opt ? profile_opt->id : model_key;
-  bind_primary_device();
   std::lock_guard<std::mutex> swap_lk(swap_mu_);
   std::lock_guard<std::mutex> exec_lk(exec_mu_);
   auto it = backends_.find(canonical);
   if (it == backends_.end() || !it->second || !it->second->is_loaded()) {
     return false;
   }
+  const bool uses_gpu = it->second->uses_local_gpu();
+  if (uses_gpu) bind_primary_device();
   auto* le = it->second->loop_ext();
   if (!le) return false;
   le->set_loop_passes(passes);
@@ -422,10 +437,14 @@ bool VRAMCoordinator::apply_loop_passes(const std::string& model_key, int passes
   // internally unloaded/reloaded (e.g. Qwen4 loop pass change).
   if (it->second->is_loaded()) {
     if (tap_streamer_) {
-      bind_primary_device();
       const auto mi = it->second->info();
       const int nt = mi.default_tap_layers.empty() ? 4 : static_cast<int>(mi.default_tap_layers.size());
-      if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
+      if (uses_gpu) {
+        bind_primary_device();
+        if (mi.hidden_dim > 0) tap_streamer_->reconfigure(mi.hidden_dim, nt);
+      } else {
+        tap_streamer_->reconfigure_host_only(mi.hidden_dim, nt);
+      }
       tap_streamer_->set_active_model(canonical);
       it->second->set_tap_streamer(tap_streamer_);
     }

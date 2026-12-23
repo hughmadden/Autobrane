@@ -97,6 +97,14 @@ inline QString sanitizeTapToken(const QString &s) {
     return out;
 }
 
+inline bool isThinkStartToken(int tokenId, const QString &tokText) {
+    return tokenId == 248068 || tokenId == 128821 || tokText.contains(QStringLiteral("<think>"));
+}
+
+inline bool isThinkEndToken(int tokenId, const QString &tokText) {
+    return tokenId == 248069 || tokenId == 128822 || tokText.contains(QStringLiteral("</think>"));
+}
+
 inline void projectOutUnit(std::vector<float> &v, const float *unitDir) {
     if (!unitDir) return;
     double dot = 0.0, norm2 = 0.0;
@@ -507,6 +515,27 @@ void TapScopeItem::scheduleStreamReconnect() {
 
 void TapScopeItem::onStreamReadyRead() {
     if (!m_streamReply) return;
+    const QVariant statusVar = m_streamReply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    if (statusVar.isValid()) {
+        const int httpStatus = statusVar.toInt();
+        if (httpStatus < 200 || httpStatus >= 300) {
+            // Defer abort/cleanup out of readyRead so Qt does not invoke QNetworkReply::error
+            // twice while already transitioning a non-2xx response to finished.
+            QNetworkReply *bad = m_streamReply;
+            m_streamReply = nullptr;
+            m_streamBuf.clear();
+            bad->disconnect(this);
+            QMetaObject::invokeMethod(
+                bad,
+                [bad]() {
+                    if (!bad->isFinished()) bad->abort();
+                    bad->deleteLater();
+                },
+                Qt::QueuedConnection);
+            scheduleStreamReconnect();
+            return;
+        }
+    }
     const QByteArray chunk = m_streamReply->readAll();
     if (chunk.isEmpty()) return;
     m_streamBuf.append(chunk);
@@ -889,8 +918,9 @@ void TapScopeItem::handleItok(const std::uint8_t *data, std::size_t len) {
         m_exactStream = true;
         const auto *ids = reinterpret_cast<const std::int32_t *>(data + sizeof(TapTokenHeaderV1));
         for (std::uint16_t i = 0; i < hdr.num_tokens; ++i) {
-            if (ids[i] == 248068) m_inThinking = true;
-            else if (ids[i] == 248069) m_inThinking = false;
+            const QString tokText = resolveTokenText(ids[i]);
+            if (isThinkStartToken(ids[i], tokText)) m_inThinking = true;
+            else if (isThinkEndToken(ids[i], tokText)) m_inThinking = false;
             if (hdr.phase == 1) {
                 const int tokPos = std::max(0, hdr.pos - int(hdr.num_tokens - 1 - i));
                 appendLiveToken(ids[i], tokPos, m_inThinking);
@@ -1076,6 +1106,7 @@ void TapScopeItem::decodeTapLensAsync(const std::uint16_t *raw, int H, int pos, 
                         ds.race = std::move(race);
                         ds.convergeDepth = conv;
                         ds.entropyD3 = preds[3].entropy;
+                        ds.inThinking = inThinking;
                         ds.hasDepthPos = true;
                         merged = true;
                         break;
@@ -1309,8 +1340,8 @@ void TapScopeItem::handleItap(const std::uint8_t *data, std::size_t len) {
     while (m_samples.size() > 160) m_samples.pop_front();
 
     const QString tokText = resolveTokenText(hdr.token_id);
-    if (hdr.token_id == 248068 || tokText.contains(QStringLiteral("<think>"))) m_inThinking = true;
-    else if (hdr.token_id == 248069 || tokText.contains(QStringLiteral("</think>"))) m_inThinking = false;
+    if (isThinkStartToken(hdr.token_id, tokText)) m_inThinking = true;
+    else if (isThinkEndToken(hdr.token_id, tokText)) m_inThinking = false;
     if ((hdr.reserved & 0x80000000u) != 0u) m_inThinking = ((hdr.reserved & 0x40000000u) != 0u);
 
     if (hdr.phase == 0) {
@@ -1318,6 +1349,22 @@ void TapScopeItem::handleItap(const std::uint8_t *data, std::size_t len) {
     } else if (hdr.phase == 1) {
         if (!m_exactStream && hdr.token_id >= 0) {
             appendLiveToken(hdr.token_id, hdr.pos, m_inThinking);
+        } else if ((hdr.reserved & 0x80000000u) != 0u) {
+            // When ITOK precedes ITAP (e.g. Flare observatory wire order), sync authoritative
+            // ITAP inThinking metadata back onto the matching ITOK snapshot even without a QTPL lens.
+            for (int i = int(m_depthHistory.size()) - 1;
+                 i >= std::max(0, int(m_depthHistory.size()) - 8); --i) {
+                auto &ds = m_depthHistory[static_cast<std::size_t>(i)];
+                if (ds.pos == hdr.pos && (hdr.token_id < 0 || ds.preds[3].topId == hdr.token_id)) {
+                    if (ds.inThinking != m_inThinking) {
+                        ds.inThinking = m_inThinking;
+                        ++m_traceRevision;
+                        if (m_inBurst) m_traceDirty = true;
+                        else emit traceChanged();
+                    }
+                    break;
+                }
+            }
         }
         if (m_tapLens && nTaps >= 4 && H == m_tapLens->H) {
             decodeTapLensAsync(raw, H, hdr.pos, hdr.token_id, m_inThinking);
@@ -1367,11 +1414,11 @@ void TapScopeItem::handleIxen(const std::uint8_t *data, std::size_t len) {
         tapsNxH[i] = std::isfinite(rawV) ? rawV : 0.f;
     }
 
-    bool inThinking = m_inThinking;
-    if (hdr.token_id == 248068) inThinking = true;
-    else if (hdr.token_id == 248069) inThinking = false;
-    if ((hdr.reserved & 0x80000000u) != 0u) inThinking = ((hdr.reserved & 0x40000000u) != 0u);
     const QString tokText = resolveTokenText(hdr.token_id);
+    bool inThinking = m_inThinking;
+    if (isThinkStartToken(hdr.token_id, tokText)) inThinking = true;
+    else if (isThinkEndToken(hdr.token_id, tokText)) inThinking = false;
+    if ((hdr.reserved & 0x80000000u) != 0u) inThinking = ((hdr.reserved & 0x40000000u) != 0u);
 
     m_lastIxenSeq = hdr.seq;
     m_lastIxenTimer.restart();

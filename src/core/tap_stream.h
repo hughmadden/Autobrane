@@ -66,6 +66,7 @@ class TapStreamer {
   TapStreamer& operator=(const TapStreamer&) = delete;
 
   void reconfigure(int32_t hidden_dim, int32_t num_taps);
+  void reconfigure_host_only(int32_t hidden_dim, int32_t num_taps);
   void set_active_model(const std::string& model_id);
   [[nodiscard]] std::string active_model() const;
   [[nodiscard]] std::size_t recorded_packet_count() const;
@@ -114,6 +115,9 @@ class TapStreamer {
   uint16_t last_recorded_phase_ = 0;
   std::deque<std::vector<uint8_t>> last_flight_;
 
+  // Lock order: demand_mu_ (outer, never acquired in send_bytes) -> listener_mu_ (inner).
+  mutable std::mutex demand_mu_;
+  bool last_notified_demand_ = false;
   mutable std::mutex listener_mu_;
   uint64_t next_listener_id_ = 1;
   std::map<uint64_t, PacketListener> listeners_;

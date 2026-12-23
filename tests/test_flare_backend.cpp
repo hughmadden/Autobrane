@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <string>
@@ -178,8 +179,12 @@ class MockFlareServer {
   // Observable state for assertions
   std::atomic<bool> vision_enabled{true};
   std::atomic<bool> speculative_enabled{false};
+  std::atomic<bool> strict_aliases{false};
+  std::atomic<bool> reject_alias_on_lora_post{false};
   std::atomic<int> active_tap_streams{0};
   std::atomic<int> total_tap_stream_opens{0};
+  std::atomic<int> tokenize_calls{0};
+  std::atomic<int> render_chat_calls{0};
   std::atomic<int> extract_calls{0};
   std::atomic<int> detokenize_calls{0};
   std::atomic<int> project_calls{0};
@@ -192,11 +197,15 @@ class MockFlareServer {
   std::atomic<int> lexotomy_calls{0};
 
   mutable std::mutex state_mu;
+  std::string info_model_id = "deepseek-v4.1-flash";
+  std::vector<std::string> served_v1_models = {"deepseek-v4.1-flash"};
+  std::map<std::string, float> dynamic_lora_aliases;
   json last_chat_req;
   json last_steering_req;
   json last_lexotomy_req;
   json last_branch_req;
   std::string last_lora_multipart_name;
+  std::string last_lora_multipart_alias;
   int last_lora_multipart_slot = -1;
   float last_lora_multipart_scale = 0.0f;
   bool last_lora_had_safetensors = false;
@@ -263,20 +272,31 @@ class MockFlareServer {
   }
 
   void register_routes() {
-    svr_.Get("/v1/models", [](const httplib::Request&, httplib::Response& res) {
-      res.set_content(
-          json({{"object", "list"}, {"data", {{{"id", "deepseek-v4.1-flash"}}}}}).dump(),
-          "application/json");
+    svr_.Get("/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+      json data = json::array();
+      {
+        std::lock_guard<std::mutex> lk(state_mu);
+        for (const auto& id : served_v1_models) {
+          data.push_back({{"id", id}});
+        }
+        for (const auto& [alias, _] : dynamic_lora_aliases) {
+          data.push_back({{"id", alias}});
+        }
+      }
+      res.set_content(json({{"object", "list"}, {"data", std::move(data)}}).dump(),
+                      "application/json");
     });
 
     svr_.Get("/admin/observatory/info", [this](const httplib::Request&, httplib::Response& res) {
       json lora_arr = json::array();
+      std::string mid;
       {
         std::lock_guard<std::mutex> lk(state_mu);
+        mid = info_model_id;
         for (const auto& [_, val] : loaded_loras) lora_arr.push_back(val);
       }
       const json info = {
-          {"model_id", "deepseek-v4.1-flash"},
+          {"model_id", mid},
           {"hidden_dim", kH},
           {"num_layers", kL},
           {"vocab_size", kV},
@@ -322,6 +342,31 @@ class MockFlareServer {
     svr_.Post("/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
       const json body = json::parse(req.body);
       assert(body.value("stream", false) == true);
+      if (strict_aliases.load(std::memory_order_acquire)) {
+        const std::string req_model = body.value("model", "");
+        bool known = false;
+        {
+          std::lock_guard<std::mutex> lk(state_mu);
+          if (std::find(served_v1_models.begin(), served_v1_models.end(), req_model) !=
+              served_v1_models.end()) {
+            known = true;
+          } else if (dynamic_lora_aliases.find(req_model) != dynamic_lora_aliases.end()) {
+            known = true;
+          }
+        }
+        if (!known) {
+          res.status = 404;
+          res.set_content(R"({"error":{"message":"unknown model alias"}})", "application/json");
+          return;
+        }
+        if (body.contains("core_parameters")) {
+          res.status = 400;
+          res.set_content(
+              R"({"error":{"message":"core_parameters are locked on this model alias"}})",
+              "application/json");
+          return;
+        }
+      }
       {
         std::lock_guard<std::mutex> lk(state_mu);
         last_chat_req = body;
@@ -398,6 +443,7 @@ class MockFlareServer {
     });
 
     svr_.Post("/admin/observatory/tokenize", [this](const httplib::Request& req, httplib::Response& res) {
+      ++tokenize_calls;
       const json body = json::parse(req.body);
       const std::string text = body.at("text").get<std::string>();
       const bool add_bos = body.value("add_bos", false);
@@ -425,6 +471,7 @@ class MockFlareServer {
 
     svr_.Post("/admin/observatory/render_chat",
               [this](const httplib::Request& req, httplib::Response& res) {
+                ++render_chat_calls;
                 const json body = json::parse(req.body);
                 std::string combined;
                 for (const auto& m : body.at("messages")) {
@@ -760,12 +807,22 @@ class MockFlareServer {
       const std::string name = req.form.get_field("name");
       const int slot = req.form.has_field("slot") ? std::stoi(req.form.get_field("slot")) : 0;
       const float scale = std::stof(req.form.get_field("scale"));
+      const std::string alias = req.form.has_field("alias") ? req.form.get_field("alias") : "";
       const auto sf = req.form.get_file("safetensors");
+
+      if (!alias.empty() && reject_alias_on_lora_post.load(std::memory_order_acquire)) {
+        res.status = 400;
+        res.set_content(
+            R"({"error":{"message":"publishing a LoRA model alias requires lora_slot and lora_scale in ModelContract.core_parameters"}})",
+            "application/json");
+        return;
+      }
 
       json summary = {
           {"name", name},
           {"slot", slot},
           {"scale", scale},
+          {"alias", alias.empty() ? json(nullptr) : json(alias)},
           {"max_rank", 16},
           {"active_tensor_bytes", sf.content.size()},
           {"active_projections", {"wq_a", "wo_b", "shared_w1"}},
@@ -773,11 +830,13 @@ class MockFlareServer {
       {
         std::lock_guard<std::mutex> lk(state_mu);
         last_lora_multipart_name = name;
+        last_lora_multipart_alias = alias;
         last_lora_multipart_slot = slot;
         last_lora_multipart_scale = scale;
         last_lora_had_safetensors = !sf.content.empty();
         last_lora_had_config = req.form.has_file("adapter_config");
         loaded_loras[name] = summary;
+        if (!alias.empty()) dynamic_lora_aliases[alias] = scale;
       }
       res.status = 201;
       res.set_content(summary.dump(), "application/json");
@@ -801,6 +860,9 @@ class MockFlareServer {
                      return;
                    }
                    it->second["scale"] = scale;
+                   if (it->second.contains("alias") && it->second["alias"].is_string()) {
+                     dynamic_lora_aliases[it->second["alias"].get<std::string>()] = scale;
+                   }
                    summary = it->second;
                  }
                  res.set_content(summary.dump(), "application/json");
@@ -812,6 +874,11 @@ class MockFlareServer {
                   const std::string name = req.matches[1];
                   {
                     std::lock_guard<std::mutex> lk(state_mu);
+                    auto it = loaded_loras.find(name);
+                    if (it != loaded_loras.end() && it->second.contains("alias") &&
+                        it->second["alias"].is_string()) {
+                      dynamic_lora_aliases.erase(it->second["alias"].get<std::string>());
+                    }
                     loaded_loras.erase(name);
                   }
                   res.set_content(json({{"deleted", name}, {"slot", 0}}).dump(), "application/json");
@@ -912,6 +979,7 @@ void test_1_lifecycle_and_registry(MockFlareServer& mock) {
   const auto hw = make_cpu_only_hw();
   auto backend = BackendRegistry::instance().create(prof);
   assert(backend != nullptr);
+  assert(!backend->uses_local_gpu());
 
   const auto bud = backend->plan_budget(prof, hw);
   assert(bud.fits);
@@ -962,6 +1030,8 @@ void test_2_sse_generate_and_cancel(MockFlareServer& mock) {
   gp.max_new_tokens = 32;
   gp.sampling.temperature = 0.6f;
 
+  const int tok_before = mock.tokenize_calls.load();
+  const int rchat_before = mock.render_chat_calls.load();
   std::string got_r, got_c;
   std::atomic<bool> cancel{false};
   const auto st = backend->generate(
@@ -980,12 +1050,17 @@ void test_2_sse_generate_and_cancel(MockFlareServer& mock) {
   assert(st.reused_tokens == 5);
   assert(st.generated_tokens == 4);
   assert(st.finish_reason == "stop");
+  // Lazy branch_steer tokenization: generate() must make 0 /tokenize or /render_chat RPCs!
+  assert(mock.tokenize_calls.load() == tok_before);
+  assert(mock.render_chat_calls.load() == rchat_before);
 
   // Raw completion path
   Prompt raw_p;
   raw_p.raw_text = "hello";
   const auto raw_st = backend->generate(raw_p, gp, nullptr, cancel);
   assert(raw_st.full_text == "raw reply");
+  assert(mock.tokenize_calls.load() == tok_before);
+  assert(mock.render_chat_calls.load() == rchat_before);
 
   // Cooperative mid-stream cancellation
   Prompt slow_p;
@@ -1002,8 +1077,23 @@ void test_2_sse_generate_and_cancel(MockFlareServer& mock) {
   assert(chunks >= 2 && chunks < 20);
   assert(st2.finish_reason == "cancelled");
 
+  // Exception thrown inside on_tokens must be captured safely out of libcurl and rethrown cleanly
+  {
+    std::atomic<bool> cancel_exc{false};
+    bool caught = false;
+    try {
+      (void)backend->generate(
+          p, gp,
+          [](const TokenDelta&) -> bool { throw std::runtime_error("caller_stream_exception"); },
+          cancel_exc);
+    } catch (const std::runtime_error& ex) {
+      caught = (std::string(ex.what()) == "caller_stream_exception");
+    }
+    assert(caught);
+  }
+
   backend->unload();
-  std::cout << "[PASS] 2. SSE streaming generate (thinking + content + usage + cancellation)\n";
+  std::cout << "[PASS] 2. SSE streaming generate (thinking + content + usage + cancel + lazy tokenize + exc safety)\n";
 }
 
 void test_3_tokenize_decisions_nll(MockFlareServer& mock) {
@@ -1079,19 +1169,22 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     assert(threw);
   }
 
-  // 4b. extract_residuals with pool == "all_tokens" (token-major `[T, L, H]` + header token_texts, 0 extra detokenize RPCs!)
+  // 4b. extract_residuals with pool == "all_tokens" (token-major `[T, L, H]` + header token_texts, 0 extra detokenize RPCs, chunk_sz=1!)
   {
+    const int ext_before = mock.extract_calls.load();
     const int detok_before = mock.detokenize_calls.load();
     ResidualExtractReq er;
-    er.prompts = {"hello world cat"};
+    er.prompts = {"hello world cat", "hello dog"};
     er.layers = {2, 5};
     er.pool = "all_tokens";
     const auto batch = backend->extract_residuals(er);
-    assert(batch.num_items == 4);  // <bos> + hello + world + cat
+    assert(mock.extract_calls.load() - ext_before == 2);  // chunk_sz == 1 for all_tokens!
+    assert(batch.num_items == 7);  // (4 tokens) + (3 tokens)
     assert(batch.num_layers == 2);
-    assert(batch.token_ids.size() == 4);
-    assert(batch.token_texts.size() == 4);
+    assert(batch.token_ids.size() == 7);
+    assert(batch.token_texts.size() == 7);
     assert(batch.token_texts[1] == "hello" && batch.token_texts[3] == "cat");
+    assert(batch.token_texts[5] == "hello" && batch.token_texts[6] == "dog");
     assert(mock.detokenize_calls.load() == detok_before);  // Zero extra /detokenize RPCs!
     // For token t=2, layer index li=1 (layer=5), dim d=3: expected tag 5*100 + 2*10 + 3 = 523
     const float got =
@@ -1218,7 +1311,7 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     assert(!rs.r_lens_top.empty() && !rs.s_lens_top.empty());
   }
 
-  // 4h. set_steering + set_sculpt_locks + set_lexotomy
+  // 4h. set_steering + set_sculpt_locks + set_lexotomy (rms_distributed span_scale, paired repulsion, zero-norm filter)
   {
     SteeringSpec sp;
     sp.slug = "warmth";
@@ -1228,7 +1321,23 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     sp.layer_end = 3;
     sp.stream_mask = 0x3u;
     sp.rms_distributed = true;
-    backend->set_steering({sp});
+
+    SteeringSpec sp_zero;
+    sp_zero.slug = "zero_vec";
+    sp_zero.direction.assign(MockFlareServer::kH, 0.0f);
+    sp_zero.strength = 1.0f;
+    sp_zero.layer_start = 0;
+    sp_zero.layer_end = 1;
+
+    SteeringSpec sp_nan;
+    sp_nan.slug = "nan_vec";
+    sp_nan.direction.assign(MockFlareServer::kH, 0.25f);
+    sp_nan.direction[0] = std::numeric_limits<float>::quiet_NaN();
+    sp_nan.strength = 1.0f;
+    sp_nan.layer_start = 0;
+    sp_nan.layer_end = 1;
+
+    backend->set_steering({sp, sp_zero, sp_nan});
 
     SculptLockSpec lk;
     lk.id = "pin_ablate";
@@ -1238,13 +1347,34 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     lk.directional_ablate = true;
     lk.layer_start = 1;
     lk.layer_end = 5;
-    backend->set_sculpt_locks({lk});
+
+    SculptLockSpec lk_zero;
+    lk_zero.id = "pin_zero";
+    lk_zero.direction.assign(MockFlareServer::kH, 0.0f);
+    lk_zero.strength = 1.0f;
+    lk_zero.directional_ablate = true;
+    lk_zero.layer_start = 1;
+    lk_zero.layer_end = 2;
+
+    backend->set_sculpt_locks({lk, lk_zero});
 
     {
       std::lock_guard<std::mutex> g(mock.state_mu);
       assert(mock.last_steering_req["clear"].get<bool>() == false);
       assert(mock.last_steering_req["ablations"].size() == 1);
-      assert(mock.last_steering_req["additives"].size() == 2);  // layers 2 and 3
+      assert(std::fabs(mock.last_steering_req["ablations"][0]["betas"][0].get<float>() - 1.2f) < 1e-5f);
+      // 2 warmth additives (L2..L3) + 5 paired sculpt-lock negative repulsion additives (L1..L5)
+      assert(mock.last_steering_req["additives"].size() == 7);
+      const float expected_warmth = 0.8f / std::sqrt(2.0f);
+      const float expected_repulse = -1.2f / std::sqrt(5.0f);
+      for (int i = 0; i < 2; ++i) {
+        assert(mock.last_steering_req["additives"][i]["mode"].get<std::string>() == "rms_matched");
+        assert(std::fabs(mock.last_steering_req["additives"][i]["scale"].get<float>() - expected_warmth) < 1e-4f);
+      }
+      for (int i = 2; i < 7; ++i) {
+        assert(mock.last_steering_req["additives"][i]["mode"].get<std::string>() == "rms_matched");
+        assert(std::fabs(mock.last_steering_req["additives"][i]["scale"].get<float>() - expected_repulse) < 1e-4f);
+      }
     }
 
     LexotomySpec lex;
@@ -1258,33 +1388,67 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
     }
   }
 
-  // 4i. branch_steer (sustained + impulse + taps_b64 decode)
+  // 4i. branch_steer (lazy tokenization + sustained/impulse + span_scale + paired ablation repulsion + taps_b64)
   {
+    const int tok_before_gen = mock.tokenize_calls.load();
+    const int rchat_before_gen = mock.render_chat_calls.load();
     Prompt p;
     p.raw_text = "hello world";
     GenerateParams gp;
     std::atomic<bool> cancel{false};
     (void)backend->generate(p, gp, nullptr, cancel);
+    assert(mock.tokenize_calls.load() == tok_before_gen);
+    assert(mock.render_chat_calls.load() == rchat_before_gen);
 
     SculptLockSpec pin;
     pin.id = "boost";
     pin.direction.assign(MockFlareServer::kH, 0.1f);
     pin.strength = 0.7f;
     pin.layer_start = 2;
-    pin.layer_end = 4;
+    pin.layer_end = 4;  // 3 layers
+
+    SculptLockSpec ablate_pin;
+    ablate_pin.id = "repel";
+    ablate_pin.direction.assign(MockFlareServer::kH, 0.0f);
+    ablate_pin.direction[1] = 1.0f;
+    ablate_pin.strength = 1.1f;
+    ablate_pin.directional_ablate = true;
+    ablate_pin.layer_start = 1;
+    ablate_pin.layer_end = 2;  // 2 layers
+
+    SculptLockSpec zero_pin;
+    zero_pin.id = "skip_zero";
+    zero_pin.direction.assign(MockFlareServer::kH, 0.0f);
+    zero_pin.strength = 0.9f;
+    zero_pin.layer_start = 0;
+    zero_pin.layer_end = 1;
 
     BranchSteerReq br;
     br.branch_pos = 2;
     br.mode = "sustained";
     br.max_tokens = 16;
-    br.pins = {pin};
+    br.pins = {pin, ablate_pin, zero_pin};
     const auto bres = backend->branch_steer(br);
+    assert(mock.tokenize_calls.load() > tok_before_gen);  // Materialized lazily inside branch_steer()
     assert(bres.branch_pos == 2);
     assert(bres.text == "branched output");
     assert(bres.reasoning == "branch thought");
     assert(bres.num_taps == 4 && bres.hidden_dim == MockFlareServer::kH);
     assert(bres.taps_flat.size() == 2u * 4u * MockFlareServer::kH);
     assert(std::fabs(bres.taps_flat[1] - 0.25f) < 1e-3f);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      const auto& pins = mock.last_branch_req["pins"];
+      // 1 additive (boost) + 1 ablate (repel) + 1 paired negative repulsion additive (repel); zero_pin skipped
+      assert(pins.size() == 3);
+      assert(pins[0]["kind"].get<std::string>() == "additive");
+      assert(std::fabs(pins[0]["scale"].get<float>() - (0.7f / std::sqrt(3.0f))) < 1e-4f);
+      assert(pins[1]["kind"].get<std::string>() == "ablate");
+      assert(std::fabs(pins[1]["betas"][0].get<float>() - 1.1f) < 1e-4f);
+      assert(pins[2]["kind"].get<std::string>() == "additive");
+      assert(pins[2]["mode"].get<std::string>() == "rms_matched");
+      assert(std::fabs(pins[2]["scale"].get<float>() - (-1.1f / std::sqrt(2.0f))) < 1e-4f);
+    }
 
     br.mode = "impulse";
     const auto bres2 = backend->branch_steer(br);
@@ -1301,53 +1465,186 @@ void test_4_mechinterp_suite(MockFlareServer& mock) {
 
 void test_5_lora_extension(MockFlareServer& mock, const std::filesystem::path& tmp) {
   const auto lora_dir = create_test_lora(tmp / "loras_unit", "ds41-test-adapter");
-  auto backend = create_flare_backend(make_flare_profile(mock.base_url()));
-  backend->load(make_flare_profile(mock.base_url()), make_cpu_only_hw());
 
-  auto* lre = backend->lora_ext();
-  assert(lre != nullptr);
-  assert(lre->lora_status().supported && !lre->lora_status().loaded);
-
-  LoraLoadSpec spec;
-  spec.path = lora_dir;
-  spec.scale = 1.25f;
-  const auto st1 = lre->set_lora(spec);
-  assert(st1.loaded && st1.active);
-  assert(st1.name == "ds41-test-adapter");
-  assert(std::fabs(st1.scale - 1.25f) < 1e-4f);
-  assert(st1.live_scale_supported);
-  assert(st1.mode == "runtime" && st1.dtype == "bf16");
+  // 5a. Strict --model-alias server: /v1/models advertises "DeepSeek-V4.1-Flash-1214",
+  // /admin/observatory/info reports internal "deepseek-v4.1-internal", and /v1/chat/completions
+  // rejects unknown models (404) AND rejects any core_parameters on locked aliases (400)!
   {
-    std::lock_guard<std::mutex> g(mock.state_mu);
-    assert(mock.last_lora_multipart_name == "ds41-test-adapter");
-    assert(mock.last_lora_multipart_slot == 0);
-    assert(mock.last_lora_had_safetensors && mock.last_lora_had_config);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      mock.served_v1_models = {"DeepSeek-V4.1-Flash-1214"};
+      mock.info_model_id = "deepseek-v4.1-internal";
+    }
+    mock.strict_aliases.store(true, std::memory_order_release);
+
+    auto backend = create_flare_backend(make_flare_profile(mock.base_url()));
+    backend->load(make_flare_profile(mock.base_url()), make_cpu_only_hw());
+    assert(backend->info().model_id == "DeepSeek-V4.1-Flash-1214");
+
+    Prompt p;
+    p.messages_json = R"([{"role":"user","content":"hello"}])";
+    std::atomic<bool> cancel{false};
+
+    // Base generate uses served alias with NO core_parameters
+    (void)backend->generate(p, GenerateParams{}, nullptr, cancel);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_chat_req["model"].get<std::string>() == "DeepSeek-V4.1-Flash-1214");
+      assert(!mock.last_chat_req.contains("core_parameters"));
+    }
+
+    auto* lre = backend->lora_ext();
+    assert(lre != nullptr);
+    assert(lre->lora_status().supported && !lre->lora_status().loaded);
+
+    LoraLoadSpec spec;
+    spec.path = lora_dir;
+    spec.scale = 1.25f;
+    const auto st1 = lre->set_lora(spec);
+    assert(st1.loaded && st1.active);
+    assert(st1.name == "ds41-test-adapter");
+    assert(std::fabs(st1.scale - 1.25f) < 1e-4f);
+    assert(st1.live_scale_supported);
+    assert(st1.mode == "runtime" && st1.dtype == "bf16");
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_lora_multipart_name == "ds41-test-adapter");
+      assert(mock.last_lora_multipart_alias == "autobrane-lora-slot-0");
+      assert(mock.last_lora_multipart_slot == 0);
+      assert(mock.last_lora_had_safetensors && mock.last_lora_had_config);
+    }
+
+    // Active LoRA generate targets dynamic alias with NO core_parameters!
+    (void)backend->generate(p, GenerateParams{}, nullptr, cancel);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_chat_req["model"].get<std::string>() == "autobrane-lora-slot-0");
+      assert(!mock.last_chat_req.contains("core_parameters"));
+    }
+
+    // Live PATCH scale to 0.5 -> still targets dynamic alias with updated scale, NO core_parameters!
+    const auto st_half = lre->set_lora_scale(0.5f);
+    assert(st_half.loaded && st_half.active);
+    assert(std::fabs(st_half.scale - 0.5f) < 1e-4f);
+    assert(mock.lora_patch_calls.load() >= 1);
+    (void)backend->generate(p, GenerateParams{}, nullptr, cancel);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_chat_req["model"].get<std::string>() == "autobrane-lora-slot-0");
+      assert(!mock.last_chat_req.contains("core_parameters"));
+      assert(std::fabs(mock.dynamic_lora_aliases["autobrane-lora-slot-0"] - 0.5f) < 1e-4f);
+    }
+
+    // Live PATCH scale to 0.0 -> instant bypass back to base model alias, NO core_parameters!
+    const auto st_zero = lre->set_lora_scale(0.0f);
+    assert(st_zero.loaded && !st_zero.active);
+    (void)backend->generate(p, GenerateParams{}, nullptr, cancel);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_chat_req["model"].get<std::string>() == "DeepSeek-V4.1-Flash-1214");
+      assert(!mock.last_chat_req.contains("core_parameters"));
+    }
+
+    // DELETE clear_lora -> base model alias, NO core_parameters
+    const auto st_clear = lre->clear_lora();
+    assert(!st_clear.loaded && !st_clear.active);
+    assert(mock.lora_delete_calls.load() >= 1);
+    (void)backend->generate(p, GenerateParams{}, nullptr, cancel);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_chat_req["model"].get<std::string>() == "DeepSeek-V4.1-Flash-1214");
+      assert(!mock.last_chat_req.contains("core_parameters"));
+    }
+
+    backend->unload();
+    mock.strict_aliases.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      mock.served_v1_models = {"deepseek-v4.1-flash"};
+      mock.info_model_id = "deepseek-v4.1-flash";
+    }
   }
 
-  // Generate forwards core_parameters {lora_slot: 0, lora_scale: 1.25}
+  // 5b. Non-aliased core fallback: server rejects dynamic alias on POST /admin/loras ->
+  // FlareBackend retries once without alias and falls back to raw core_parameters!
   {
+    mock.reject_alias_on_lora_post.store(true, std::memory_order_release);
+    auto backend = create_flare_backend(make_flare_profile(mock.base_url()));
+    backend->load(make_flare_profile(mock.base_url()), make_cpu_only_hw());
+    auto* lre = backend->lora_ext();
+
+    LoraLoadSpec spec;
+    spec.path = lora_dir;
+    spec.scale = 1.25f;
+    const auto st = lre->set_lora(spec);
+    assert(st.loaded && st.active);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_lora_multipart_alias.empty());
+    }
+
     Prompt p;
     p.messages_json = R"([{"role":"user","content":"hello"}])";
     std::atomic<bool> cancel{false};
     (void)backend->generate(p, GenerateParams{}, nullptr, cancel);
-    std::lock_guard<std::mutex> g(mock.state_mu);
-    assert(mock.last_chat_req.contains("core_parameters"));
-    assert(mock.last_chat_req["core_parameters"]["lora_slot"].get<int>() == 0);
-    assert(std::fabs(mock.last_chat_req["core_parameters"]["lora_scale"].get<float>() - 1.25f) < 1e-4f);
+    {
+      std::lock_guard<std::mutex> g(mock.state_mu);
+      assert(mock.last_chat_req.contains("core_parameters"));
+      assert(mock.last_chat_req["core_parameters"]["lora_slot"].get<int>() == 0);
+      assert(std::fabs(mock.last_chat_req["core_parameters"]["lora_scale"].get<float>() - 1.25f) < 1e-4f);
+    }
+
+    (void)lre->clear_lora();
+    backend->unload();
+    mock.reject_alias_on_lora_post.store(false, std::memory_order_release);
   }
 
-  // Live PATCH scale to 0.0 (instant bypass)
-  const auto st2 = lre->set_lora_scale(0.0f);
-  assert(st2.loaded && !st2.active);
-  assert(mock.lora_patch_calls.load() >= 1);
+  std::cout << "[PASS] 5. LoraExtension (strict --model-alias + dynamic LoRA alias + non-alias core_parameters fallback)\n";
+}
 
-  // DELETE clear_lora
-  const auto st3 = lre->clear_lora();
-  assert(!st3.loaded && !st3.active);
-  assert(mock.lora_delete_calls.load() >= 1);
+void test_6b_concurrent_tap_demand_churn(MockFlareServer& mock, const std::filesystem::path& tmp) {
+  TapStreamer ts((tmp / "churn_tap.sock").string(), 0, 4);
+  ts.reconfigure_host_only(MockFlareServer::kH, 4);
 
+  auto backend = create_flare_backend(make_flare_profile(mock.base_url()));
+  backend->load(make_flare_profile(mock.base_url()), make_cpu_only_hw());
+  backend->set_tap_streamer(&ts);
+
+  // 8-thread concurrent add_listener / remove_listener churn must converge cleanly to 0!
+  std::vector<std::thread> workers;
+  workers.reserve(8);
+  for (int t = 0; t < 8; ++t) {
+    workers.emplace_back([&ts]() {
+      for (int i = 0; i < 25; ++i) {
+        const uint64_t id = ts.add_listener([](const uint8_t*, std::size_t) {});
+        std::this_thread::yield();
+        ts.remove_listener(id);
+      }
+    });
+  }
+  for (auto& w : workers) w.join();
+  assert(ts.listener_count() == 0);
+
+  auto wait_streams = [&](int expected) -> bool {
+    for (int i = 0; i < 80; ++i) {
+      if (mock.active_tap_streams.load() == expected) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    return false;
+  };
+  assert(wait_streams(0));
+
+  // Verify 0 -> 1 -> 0 remains exact after heavy churn
+  const uint64_t keep_id = ts.add_listener([](const uint8_t*, std::size_t) {});
+  assert(ts.listener_count() == 1);
+  assert(wait_streams(1));
+  ts.remove_listener(keep_id);
+  assert(ts.listener_count() == 0);
+  assert(wait_streams(0));
+
+  backend->set_tap_streamer(nullptr);
   backend->unload();
-  std::cout << "[PASS] 5. LoraExtension (multipart POST, PATCH scale, core_parameters, DELETE)\n";
+  std::cout << "[PASS] 6b. 8-thread concurrent TapStreamer demand churn converges cleanly (0 -> 1 -> 0)\n";
 }
 
 void test_6_and_7_server_tap_relay_and_pmi_invalidation(MockFlareServer& mock,
@@ -1593,6 +1890,22 @@ void test_6_and_7_server_tap_relay_and_pmi_invalidation(MockFlareServer& mock,
     assert(mock.decisions_calls.load() == before + 2);
   }
 
+  // 7g. /v1/steering/extract with non-zero strength invalidates PmiNullCache
+  {
+    const json sreq = {
+        {"model", "deepseek"},
+        {"label", "WarmthExtract"},
+        {"strength", 0.5},
+        {"positive", {"hello world", "hello cat"}},
+        {"negative", {"cat dog", "world dog"}},
+    };
+    auto r = cli.Post("/v1/steering/extract", sreq.dump(), "application/json");
+    assert(r && r->status == 200);
+    const int before = mock.decisions_calls.load();
+    (void)run_pmi_decision();
+    assert(mock.decisions_calls.load() == before + 2);
+  }
+
   // Verify LoRA discovery marks DeepSeek-V4.1 adapters compatible with flare_deepseek_v4
   {
     auto r = cli.Get("/v1/lora?model=deepseek");
@@ -1619,6 +1932,7 @@ int main() {
   test_3_tokenize_decisions_nll(mock);
   test_4_mechinterp_suite(mock);
   test_5_lora_extension(mock, tmp);
+  test_6b_concurrent_tap_demand_churn(mock, tmp);
   test_6_and_7_server_tap_relay_and_pmi_invalidation(mock, tmp);
   mock.stop();
 

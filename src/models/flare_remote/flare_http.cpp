@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
@@ -17,6 +18,7 @@ namespace autobrane::flare {
 namespace {
 
 constexpr std::size_t kMaxFramedStreamPacketBytes = 4ULL * 1024ULL * 1024ULL;
+constexpr std::size_t kMaxHttpResponseBytes = 256ULL * 1024ULL * 1024ULL;
 
 struct CurlGlobalGuard {
   CurlGlobalGuard() { curl_global_init(CURL_GLOBAL_DEFAULT); }
@@ -60,10 +62,26 @@ std::string extract_http_error_detail(const std::string& body) {
   return body.size() > 320 ? (body.substr(0, 320) + "...") : body;
 }
 
+struct StringWriteCtx {
+  std::string* body = nullptr;
+  bool overflow = false;
+  std::exception_ptr exc;
+};
+
 std::size_t write_string_cb(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
+  auto* ctx = static_cast<StringWriteCtx*>(userdata);
   const std::size_t n = size * nmemb;
-  static_cast<std::string*>(userdata)->append(ptr, n);
-  return n;
+  if (n > kMaxHttpResponseBytes || ctx->body->size() > kMaxHttpResponseBytes - n) {
+    ctx->overflow = true;
+    return 0;
+  }
+  try {
+    ctx->body->append(ptr, n);
+    return n;
+  } catch (...) {
+    ctx->exc = std::current_exception();
+    return 0;
+  }
 }
 
 std::size_t header_map_cb(char* buffer, std::size_t size, std::size_t nitems, void* userdata) {
@@ -207,21 +225,30 @@ FlareHttpConfig FlareHttpClient::config() const {
 HttpResponse FlareHttpClient::request(const std::string& method, const std::string& url,
                                       const std::string& body, const std::string& content_type,
                                       long timeout_s, const std::atomic<bool>* cancel) const {
+  return request_ms(method, url, body, content_type, timeout_s > 0 ? timeout_s * 1000L : 0L,
+                    cancel);
+}
+
+HttpResponse FlareHttpClient::request_ms(const std::string& method, const std::string& url,
+                                         const std::string& body, const std::string& content_type,
+                                         long timeout_ms, const std::atomic<bool>* cancel) const {
   ensure_curl_init();
   const auto cfg = config();
   CURL* curl = curl_easy_init();
   if (!curl) throw std::runtime_error("curl_easy_init failed");
 
   HttpResponse resp;
+  StringWriteCtx write_ctx{&resp.body, false, nullptr};
   curl_slist* hdrs = build_common_headers(cfg, content_type);
 
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, cfg.connect_timeout_s);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_s > 0 ? timeout_s : cfg.default_timeout_s);
+  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS,
+                   timeout_ms > 0 ? timeout_ms : cfg.default_timeout_s * 1000L);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_string_cb);
-  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp.body);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &write_ctx);
   curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_map_cb);
   curl_easy_setopt(curl, CURLOPT_HEADERDATA, &resp.headers);
 
@@ -248,6 +275,11 @@ HttpResponse FlareHttpClient::request(const std::string& method, const std::stri
   curl_slist_free_all(hdrs);
   curl_easy_cleanup(curl);
 
+  if (write_ctx.exc) std::rethrow_exception(write_ctx.exc);
+  if (write_ctx.overflow) {
+    throw std::runtime_error("Flare HTTP " + method + " " + url +
+                             " response exceeded 256 MiB cap");
+  }
   if (rc == CURLE_ABORTED_BY_CALLBACK && cancel && cancel->load(std::memory_order_acquire)) {
     throw std::runtime_error("Flare HTTP " + method + " " + url + " cancelled");
   }
@@ -261,6 +293,13 @@ HttpResponse FlareHttpClient::request(const std::string& method, const std::stri
 nlohmann::json FlareHttpClient::get_json(const std::string& url, long timeout_s,
                                          const std::atomic<bool>* cancel) const {
   const auto resp = request("GET", url, {}, {}, timeout_s, cancel);
+  throw_if_http_error("GET", url, resp);
+  return resp.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(resp.body);
+}
+
+nlohmann::json FlareHttpClient::get_json_ms(const std::string& url, long timeout_ms,
+                                            const std::atomic<bool>* cancel) const {
+  const auto resp = request_ms("GET", url, {}, {}, timeout_ms, cancel);
   throw_if_http_error("GET", url, resp);
   return resp.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(resp.body);
 }
@@ -315,6 +354,7 @@ nlohmann::json FlareHttpClient::post_multipart_lora(
   if (!curl) throw std::runtime_error("curl_easy_init failed");
 
   HttpResponse resp;
+  StringWriteCtx write_ctx{&resp.body, false, nullptr};
   curl_slist* hdrs = build_common_headers(cfg, {});
   curl_mime* mime = curl_mime_init(curl);
 
@@ -357,7 +397,7 @@ nlohmann::json FlareHttpClient::post_multipart_lora(
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, cfg.connect_timeout_s);
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_s > 0 ? timeout_s : cfg.default_timeout_s);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_string_cb);
-  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp.body);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &write_ctx);
   curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_map_cb);
   curl_easy_setopt(curl, CURLOPT_HEADERDATA, &resp.headers);
 
@@ -367,6 +407,10 @@ nlohmann::json FlareHttpClient::post_multipart_lora(
   curl_slist_free_all(hdrs);
   curl_easy_cleanup(curl);
 
+  if (write_ctx.exc) std::rethrow_exception(write_ctx.exc);
+  if (write_ctx.overflow) {
+    throw std::runtime_error("Flare multipart POST " + url + " response exceeded 256 MiB cap");
+  }
   if (rc != CURLE_OK) {
     throw std::runtime_error("Flare multipart POST " + url +
                              " transport error: " + curl_easy_strerror(rc));
@@ -391,6 +435,7 @@ void FlareHttpClient::post_sse(const std::string& url, const nlohmann::json& pay
     long status = 0;
     bool stopped = false;
     bool non_2xx = false;
+    std::exception_ptr cb_exc;
   };
   SseCtx ctx;
   ctx.curl = curl;
@@ -399,44 +444,50 @@ void FlareHttpClient::post_sse(const std::string& url, const nlohmann::json& pay
 
   auto write_sse = [](char* ptr, std::size_t size, std::size_t nmemb, void* userdata) -> std::size_t {
     auto* c = static_cast<SseCtx*>(userdata);
-    const std::size_t n = size * nmemb;
-    if (c->cancel && c->cancel->load(std::memory_order_acquire)) {
-      c->stopped = true;
-      return 0;
-    }
-    if (c->status == 0) {
-      curl_easy_getinfo(c->curl, CURLINFO_RESPONSE_CODE, &c->status);
-      if (c->status < 200 || c->status >= 300) c->non_2xx = true;
-    }
-    if (c->non_2xx) {
-      if (c->err_body.size() < 8192) c->err_body.append(ptr, n);
-      return n;
-    }
-    c->line_buf.append(ptr, n);
-    std::size_t pos = 0;
-    while (true) {
-      const std::size_t nl = c->line_buf.find('\n', pos);
-      if (nl == std::string::npos) break;
-      std::string line = c->line_buf.substr(pos, nl - pos);
-      pos = nl + 1;
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      if (line.rfind("data:", 0) == 0) {
-        std::string data = line.substr(5);
-        if (!data.empty() && data.front() == ' ') data.erase(data.begin());
-        if (data == "[DONE]") {
-          c->stopped = true;
-          return n;
-        }
-        if (c->on_data && *c->on_data) {
-          if (!(*c->on_data)(data)) {
+    try {
+      const std::size_t n = size * nmemb;
+      if (c->cancel && c->cancel->load(std::memory_order_acquire)) {
+        c->stopped = true;
+        return 0;
+      }
+      if (c->status == 0) {
+        curl_easy_getinfo(c->curl, CURLINFO_RESPONSE_CODE, &c->status);
+        if (c->status < 200 || c->status >= 300) c->non_2xx = true;
+      }
+      if (c->non_2xx) {
+        if (c->err_body.size() < 8192) c->err_body.append(ptr, n);
+        return n;
+      }
+      c->line_buf.append(ptr, n);
+      std::size_t pos = 0;
+      while (true) {
+        const std::size_t nl = c->line_buf.find('\n', pos);
+        if (nl == std::string::npos) break;
+        std::string line = c->line_buf.substr(pos, nl - pos);
+        pos = nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("data:", 0) == 0) {
+          std::string data = line.substr(5);
+          if (!data.empty() && data.front() == ' ') data.erase(data.begin());
+          if (data == "[DONE]") {
             c->stopped = true;
-            return 0;
+            return n;
+          }
+          if (c->on_data && *c->on_data) {
+            if (!(*c->on_data)(data)) {
+              c->stopped = true;
+              return 0;
+            }
           }
         }
       }
+      if (pos > 0) c->line_buf.erase(0, pos);
+      return n;
+    } catch (...) {
+      c->cb_exc = std::current_exception();
+      c->stopped = true;
+      return 0;
     }
-    if (pos > 0) c->line_buf.erase(0, pos);
-    return n;
   };
 
   const auto cfg = config();
@@ -464,6 +515,7 @@ void FlareHttpClient::post_sse(const std::string& url, const nlohmann::json& pay
   curl_slist_free_all(hdrs);
   curl_easy_cleanup(curl);
 
+  if (ctx.cb_exc) std::rethrow_exception(ctx.cb_exc);
   if (ctx.non_2xx || (ctx.status != 0 && (ctx.status < 200 || ctx.status >= 300))) {
     HttpResponse err_resp;
     err_resp.status = ctx.status;
@@ -507,6 +559,7 @@ bool FlareHttpClient::get_framed_stream(
     long status = 0;
     bool got_ok_status = false;
     bool abort_stream = false;
+    std::exception_ptr cb_exc;
   };
   StreamCtx ctx;
   ctx.easy = easy;
@@ -517,51 +570,57 @@ bool FlareHttpClient::get_framed_stream(
   auto write_framed = [](char* ptr, std::size_t size, std::size_t nmemb,
                          void* userdata) -> std::size_t {
     auto* c = static_cast<StreamCtx*>(userdata);
-    const std::size_t n = size * nmemb;
-    if (c->stop_flag && c->stop_flag->load(std::memory_order_acquire)) {
-      c->abort_stream = true;
-      return 0;
-    }
-    if (c->status == 0) {
-      curl_easy_getinfo(c->easy, CURLINFO_RESPONSE_CODE, &c->status);
-      if (c->status >= 200 && c->status < 300) {
-        c->got_ok_status = true;
-      } else {
+    try {
+      const std::size_t n = size * nmemb;
+      if (c->stop_flag && c->stop_flag->load(std::memory_order_acquire)) {
         c->abort_stream = true;
         return 0;
       }
-    }
-    const auto* raw = reinterpret_cast<const uint8_t*>(ptr);
-    c->buf.insert(c->buf.end(), raw, raw + n);
-
-    std::size_t off = 0;
-    while (c->buf.size() - off >= 4) {
-      const uint8_t* p = c->buf.data() + off;
-      const uint32_t frame_len =
-          static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-          (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-      if (frame_len == 0) {
-        off += 4;
-        continue;
-      }
-      if (frame_len > kMaxFramedStreamPacketBytes) {
-        c->abort_stream = true;
-        return 0;
-      }
-      if (c->buf.size() - off < 4ULL + static_cast<std::size_t>(frame_len)) break;
-      const uint8_t* payload = p + 4;
-      off += 4ULL + static_cast<std::size_t>(frame_len);
-      if (c->on_frame && *c->on_frame) {
-        if (!(*c->on_frame)(payload, frame_len)) {
+      if (c->status == 0) {
+        curl_easy_getinfo(c->easy, CURLINFO_RESPONSE_CODE, &c->status);
+        if (c->status >= 200 && c->status < 300) {
+          c->got_ok_status = true;
+        } else {
           c->abort_stream = true;
           return 0;
         }
       }
+      const auto* raw = reinterpret_cast<const uint8_t*>(ptr);
+      c->buf.insert(c->buf.end(), raw, raw + n);
+
+      std::size_t off = 0;
+      while (c->buf.size() - off >= 4) {
+        const uint8_t* p = c->buf.data() + off;
+        const uint32_t frame_len =
+            static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+            (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+        if (frame_len == 0) {
+          off += 4;
+          continue;
+        }
+        if (frame_len > kMaxFramedStreamPacketBytes) {
+          c->abort_stream = true;
+          return 0;
+        }
+        if (c->buf.size() - off < 4ULL + static_cast<std::size_t>(frame_len)) break;
+        const uint8_t* payload = p + 4;
+        off += 4ULL + static_cast<std::size_t>(frame_len);
+        if (c->on_frame && *c->on_frame) {
+          if (!(*c->on_frame)(payload, frame_len)) {
+            c->abort_stream = true;
+            return 0;
+          }
+        }
+      }
+      if (off > 0) {
+        c->buf.erase(c->buf.begin(), c->buf.begin() + static_cast<std::ptrdiff_t>(off));
+      }
+      return n;
+    } catch (...) {
+      c->cb_exc = std::current_exception();
+      c->abort_stream = true;
+      return 0;
     }
-    if (off > 0) {
-      c->buf.erase(c->buf.begin(), c->buf.begin() + static_cast<std::ptrdiff_t>(off));
-    }
-    return n;
   };
 
   const auto cfg = config();
@@ -593,6 +652,7 @@ bool FlareHttpClient::get_framed_stream(
   curl_easy_cleanup(easy);
   curl_multi_cleanup(multi);
   curl_slist_free_all(hdrs);
+  if (ctx.cb_exc) std::rethrow_exception(ctx.cb_exc);
   return ctx.got_ok_status;
 }
 

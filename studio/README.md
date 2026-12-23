@@ -57,11 +57,26 @@ Older cached bundles can have ordinal tap indices where physical layer numbers a
 
 ## Build, Test, and Install
 
+### Linux
 ```sh
 ./bin/build
 ./bin/test
 ./build/autobrane  # Run the local build
 ./bin/install      # Optional system installation
 ```
+
+### macOS (Apple Silicon / Intel) & Remote Flare Client
+```sh
+brew install qt
+./bin/build-macos.sh --clean   # builds ./build/Autobrane.app (add --dmg for a distributable DMG)
+```
+
+Connect to a remote or co-located `autobrane-serve` instance (tunnel over SSH when `autobrane-serve` is bound to `127.0.0.1:8010`):
+```sh
+ssh -N -L 8010:127.0.0.1:8010 <server-host>
+./build/Autobrane.app/Contents/MacOS/Autobrane --api-url http://127.0.0.1:8010
+```
+
+See [../docs/FLARE_INTEGRATION.md](../docs/FLARE_INTEGRATION.md) for the full lean `-DENABLE_FLARE=ON` zero-VRAM server setup, environment variables, and remote HTTP tap streaming details.
 
 To save the Qt test screenshots in a separate folder, set `AUTOBRANE_SCREENSHOT_DIR` when running `./bin/test`. The test suite uses an isolated tap socket and local fixtures. The tests for live taps and SelfIE require local sockets.

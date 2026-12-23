@@ -44,7 +44,24 @@ Item {
     }
     property var lastPortResult: ({})
 
-    readonly property var modelTabs: theme.tabs.slice(1)
+    readonly property bool multiModelCompare: engine.xenobraneAvailable
+    readonly property bool singleModelMode: !multiModelCompare
+    readonly property var modelTabs: {
+        var _s = engine.serverScopedUi
+        var _h = engine.hasBackendInventory
+        var _m = engine.availableModels
+        var all = theme.tabs.slice(1)
+        if (!engine.serverScopedUi || !engine.hasBackendInventory)
+            return all
+        var filtered = []
+        for (var i = 0; i < all.length; ++i) {
+            if (engine.isModelAvailable(all[i].id))
+                filtered.push(all[i])
+        }
+        return filtered.length > 0 ? filtered : all
+    }
+    readonly property string primarySingleModelId:
+        (singleModelMode && modelTabs.length > 0) ? String(modelTabs[0].id || "") : ""
     readonly property var activeBundle: {
         if (openedBundle) return openedBundle
         const saved = engine.xenoBundles
@@ -192,7 +209,43 @@ Item {
     property string outputsLayout: "side"   // "side" | "focus"
     property bool outputsShowThinking: true
 
-    readonly property bool inAutobraneGrid: xenoCanvas.braneSpace === "autobrane" && root.autobraneGridView
+    readonly property bool inAutobraneGrid: !root.singleModelMode && xenoCanvas.braneSpace === "autobrane" && root.autobraneGridView
+
+    function syncServerScopedModels() {
+        if (!engine.serverScopedUi || !engine.hasBackendInventory)
+            return
+        var avail = engine.availableModels
+        if (!avail || avail.length === 0)
+            return
+        function intersectOrAll(cur) {
+            var out = []
+            for (var i = 0; i < cur.length; ++i) {
+                if (avail.indexOf(cur[i]) >= 0) out.push(cur[i])
+            }
+            return out.length > 0 ? out : avail.slice()
+        }
+        var nextFlight = intersectOrAll(root.selectedFlightModels)
+        var flightChanged = nextFlight.join(",") !== root.selectedFlightModels.join(",")
+        if (flightChanged)
+            root.selectedFlightModels = nextFlight
+        var nextPort = intersectOrAll(root.selectedPortTargets)
+        if (nextPort.join(",") !== root.selectedPortTargets.join(","))
+            root.selectedPortTargets = nextPort
+        var nextBuild = intersectOrAll(root.selectedBuildModels)
+        if (nextBuild.join(",") !== root.selectedBuildModels.join(","))
+            root.selectedBuildModels = nextBuild
+
+        if (root.singleModelMode) {
+            if (root.subView === 0)
+                root.subView = 1
+            root.autobraneGridView = false
+            root.outputsLayout = "side"
+            if (!xenoCanvas.hasRealOutputs && (flightChanged || xenoCanvas.modelOutputs.length !== avail.length)) {
+                xenoCanvas.loadPreviewFlight(flightPromptInput.text, avail)
+                xenoCanvas.openModelAutobrane(avail[0])
+            }
+        }
+    }
 
     function ensureBundleLoaded(bundleId, allowRemoteFetch) {
         if (!bundleId || bundleId.length === 0 || bundleId === "preview_atlas") return true
@@ -219,7 +272,10 @@ Item {
         }
     }
 
-    Component.onCompleted: Qt.callLater(root.autoLoadDefaultBundle)
+    Component.onCompleted: Qt.callLater(function() {
+        root.syncServerScopedModels()
+        root.autoLoadDefaultBundle()
+    })
 
     function stateLabel(st) {
         if (st === "queued") return qsTr("Queued")
@@ -262,14 +318,25 @@ Item {
     Connections {
         target: engine
         function onConnectedChanged() {
+            root.syncServerScopedModels()
             root.autoLoadDefaultBundle()
+        }
+        function onCapabilitiesChanged() {
+            root.syncServerScopedModels()
+        }
+        function onStatusChanged() {
+            root.syncServerScopedModels()
         }
         function onXenoChanged() {
             root.autoLoadDefaultBundle()
         }
         function onXenoFlightReady(result) {
-            root.ensureBundleLoaded(result.bundle_id || "")
+            root.ensureBundleLoaded(result.bundle_id || "", root.multiModelCompare)
             xenoCanvas.ingestFlightResult(result)
+            if (root.singleModelMode && !xenoCanvas.bundleLoaded && root.primarySingleModelId.length > 0) {
+                root.autobraneGridView = false
+                xenoCanvas.openModelAutobrane(root.primarySingleModelId)
+            }
             if (xenoCanvas.hasRealOutputs) root.outputsExpanded = true
         }
         function onXenoFlightJobUpdated(job) {
@@ -278,8 +345,15 @@ Item {
                 root.outputsExpanded = true
         }
         function onXenoModelTraceReady(bundleId, prompt, kDim, trace) {
-            root.ensureBundleLoaded(bundleId || "")
+            root.ensureBundleLoaded(bundleId || "", root.multiModelCompare)
             xenoCanvas.ingestModelTrace(bundleId || "", prompt || "", kDim || 64, trace)
+            if (root.singleModelMode && !xenoCanvas.bundleLoaded) {
+                var mid = (trace && trace.model_id) ? String(trace.model_id) : root.primarySingleModelId
+                if (mid.length > 0) {
+                    root.autobraneGridView = false
+                    xenoCanvas.openModelAutobrane(mid)
+                }
+            }
             if (xenoCanvas.hasRealOutputs) root.outputsExpanded = true
         }
         function onXenoPinsPorted(result) {
@@ -313,35 +387,44 @@ Item {
                 anchors.rightMargin: 22
                 spacing: 0
                 Text {
-                    text: qsTr("Xenobrane")
+                    text: root.singleModelMode ? qsTr("Flight Studio") : qsTr("Xenobrane")
                     color: theme.textPrimary
                     font.pixelSize: 15; font.weight: Font.DemiBold
                     Layout.rightMargin: 24
                 }
                 Repeater {
-                    model: [qsTr("Build & atlas"), qsTr("Multi-model flight"), qsTr("Sculpt & port pins")]
+                    model: {
+                        var tabs = []
+                        if (root.multiModelCompare)
+                            tabs.push({ idx: 0, label: qsTr("Build & atlas") })
+                        tabs.push({ idx: 1, label: root.singleModelMode ? qsTr("Flight") : qsTr("Multi-model flight") })
+                        tabs.push({ idx: 2, label: qsTr("Sculpt & port pins") })
+                        return tabs
+                    }
                     delegate: StudioTab {
-                        required property string modelData
-                        required property int index
-                        objectName: "xenoTab_" + index
+                        required property var modelData
+                        objectName: "xenoTab_" + modelData.idx
                         Layout.fillHeight: true
-                        selected: root.subView === index
+                        selected: root.subView === modelData.idx
                         compact: root.width < 1120
                         accent: root.accentCol
-                        text: modelData
-                        onClicked: root.subView = index
+                        text: modelData.label
+                        onClicked: root.subView = modelData.idx
                     }
                 }
                 Item { Layout.fillWidth: true }
                 Text {
                     visible: root.width >= 1070
-                    text: root.activeBundle.name || root.activeBundle.bundle_id || "—"
+                    text: root.singleModelMode
+                          ? (theme.paletteForId(root.primarySingleModelId).displayName || root.primarySingleModelId)
+                          : (root.activeBundle.name || root.activeBundle.bundle_id || "—")
                     Layout.maximumWidth: Math.min(root.width * .22, 360)
-                    Layout.rightMargin: 16
+                    Layout.rightMargin: root.multiModelCompare ? 16 : 0
                     elide: Text.ElideMiddle
                     color: theme.textMuted; font.pixelSize: 12
                 }
                 StudioButton {
+                    visible: root.multiModelCompare
                     text: qsTr("Open bundle")
                     tip: qsTr("Open Xenobrane Bundle (.xbrn2)")
                     onClicked: filePicker.openFile(qsTr("Open Xenobrane Bundle (.xbrn2)"), "xeno_bundle")
@@ -415,6 +498,7 @@ Item {
                                     model: root.modelTabs
                                     delegate: Rectangle {
                                         required property var modelData
+                                        objectName: "flightModelChip_" + modelData.id
                                         readonly property bool sel: root.selectedFlightModels.indexOf(modelData.id) >= 0
                                         readonly property color mCol: modelData.accent
                                         width: 28; height: 26; radius: root.cornerRadius
@@ -425,8 +509,9 @@ Item {
                                         ToolTip.visible: mfHov.hovered
                                         ToolTip.text: modelData.displayName + (sel ? qsTr(" (highlighted — will run in flight)") : qsTr(" (click to include in flight)"))
                                         MouseArea {
-                                            anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                            anchors.fill: parent; cursorShape: root.singleModelMode ? Qt.ArrowCursor : Qt.PointingHandCursor
                                             onClicked: {
+                                                if (root.singleModelMode) return
                                                 root.selectedFlightModels = root.toggleInList(root.selectedFlightModels, modelData.id)
                                                 xenoCanvas.toggleModelVisibility(modelData.id)
                                             }
@@ -869,6 +954,7 @@ Item {
 
                                     // Brane Space Switcher: Shared Xenobrane Consensus vs Distinct Per-Model Autobranes
                                     Row {
+                                        visible: root.multiModelCompare
                                         spacing: 3
                                         XenoPill {
                                             objectName: "space_xenobrane"
@@ -892,11 +978,11 @@ Item {
                                         }
                                     }
 
-                                    Rectangle { width: 1; height: 18; y: 3; color: root.borderCol }
+                                    Rectangle { visible: root.multiModelCompare; width: 1; height: 18; y: 3; color: root.borderCol }
 
                                     // Distinct Autobrane selector pills (All Grid vs single model)
                                     Row {
-                                        visible: xenoCanvas.braneSpace === "autobrane"
+                                        visible: root.multiModelCompare && xenoCanvas.braneSpace === "autobrane"
                                         spacing: 3
                                         XenoPill {
                                             objectName: "autobraneGridBtn"
@@ -935,8 +1021,17 @@ Item {
                                         objectName: "flightTools"
                                         visible: !root.inAutobraneGrid
                                         surface: xenoCanvas
-                                        multiModel: true
+                                        multiModel: root.multiModelCompare
                                         accent: xenoCanvas.braneSpace === "autobrane" ? root.secondaryCol : root.accentCol
+                                    }
+
+                                    XenoPill {
+                                        visible: root.singleModelMode && root.primarySingleModelId.length > 0
+                                        text: qsTr("Live Autobrane & SelfIE →")
+                                        active: false
+                                        activeColor: root.secondaryCol
+                                        tip: qsTr("Jump to %1's live tap oscilloscope, SelfIE, and concept library").arg(theme.paletteForId(root.primarySingleModelId).displayName || root.primarySingleModelId)
+                                        onClicked: root.navigateToModelAutobrane(root.primarySingleModelId)
                                     }
 
                                     XenoPill {
@@ -974,7 +1069,7 @@ Item {
                                                    ? "#7DD3FC"
                                                    : (xenoCanvas.bundleLoaded ? "#86EFAC" : "#F5D08E")
                                             text: {
-                                                if (xenoCanvas.braneSpace === "autobrane") {
+                                                if (root.singleModelMode || xenoCanvas.braneSpace === "autobrane") {
                                                     return root.inAutobraneGrid
                                                            ? qsTr("Distinct Autobranes · Synchronized depth & token")
                                                            : xenoCanvas.activeBraneKind
@@ -1252,13 +1347,15 @@ Item {
                                     spacing: 6
 
                                     Text {
-                                        text: qsTr("Relative outputs")
+                                        text: root.singleModelMode ? qsTr("Output") : qsTr("Relative outputs")
                                         font.pixelSize: 12; font.weight: Font.DemiBold
                                         color: theme.textPrimary
                                     }
 
                                     Rectangle {
-                                        height: 18; width: outCntTxt.implicitWidth + 10; radius: 3
+                                        Layout.preferredHeight: 18
+                                        Layout.preferredWidth: outCntTxt.implicitWidth + 12
+                                        radius: 3
                                         color: root.groundCol; border.width: 1
                                         border.color: engine.xenoFlightBusy ? "#4ADE80" : root.borderCol
                                         Text {
@@ -1279,9 +1376,11 @@ Item {
                                                         }
                                                     }
                                                     if (tot === 0) tot = root.selectedFlightModels.length
-                                                    return qsTr("%1 / %2 done").arg(done).arg(tot)
+                                                    return root.singleModelMode ? qsTr("Running…") : qsTr("%1 / %2 done").arg(done).arg(tot)
                                                 }
-                                                return qsTr("%1 models").arg(xenoCanvas.modelOutputs.length)
+                                                return root.singleModelMode
+                                                       ? (theme.paletteForId(root.primarySingleModelId).displayName || root.primarySingleModelId)
+                                                       : qsTr("%1 models").arg(xenoCanvas.modelOutputs.length)
                                             }
                                         }
                                     }
@@ -1322,7 +1421,7 @@ Item {
                                     }
 
                                     XenoPill {
-                                        visible: root.outputsExpanded
+                                        visible: root.outputsExpanded && root.multiModelCompare
                                         objectName: "outputsLayoutSide"
                                         text: qsTr("Side-by-side")
                                         active: root.outputsLayout === "side"
@@ -1330,7 +1429,7 @@ Item {
                                         onClicked: root.outputsLayout = "side"
                                     }
                                     XenoPill {
-                                        visible: root.outputsExpanded
+                                        visible: root.outputsExpanded && root.multiModelCompare
                                         objectName: "outputsLayoutFocus"
                                         text: qsTr("Focused")
                                         active: root.outputsLayout === "focus"
@@ -1706,7 +1805,7 @@ Item {
                     }
                 }
 
-                SelfiePanel { surface: xenoCanvas; workspace: root; multiModel: true }
+                SelfiePanel { surface: xenoCanvas; workspace: root; multiModel: root.multiModelCompare }
 
                 Connections {
                     target: xenoCanvas
@@ -1830,11 +1929,12 @@ Item {
                                         XenoPill { text: qsTr("Loop");         active: xenoCanvas.loopPlayback;  activeColor: root.secondaryCol; onClicked: xenoCanvas.loopPlayback = !xenoCanvas.loopPlayback }
                                     }
 
-                                    Rectangle { Layout.fillWidth: true; height: 1; color: root.borderCol }
+                                    Rectangle { visible: root.multiModelCompare; Layout.fillWidth: true; height: 1; color: root.borderCol }
 
                                     // Cross-Model Compare Mode Pills (Xenobrane shared consensus space only)
                                     RowLayout {
-                                        visible: tools.terrain && xenoCanvas.braneSpace === "xenobrane"
+                                        objectName: "xenoCompareModes"
+                                        visible: root.multiModelCompare && tools.terrain && xenoCanvas.braneSpace === "xenobrane"
                                         Layout.fillWidth: true; spacing: 4
                                         XenoPill { Layout.fillWidth: true; text: qsTr("Overlay");     active: xenoCanvas.compareMode === "overlay";         activeColor: root.accentCol;    onClicked: xenoCanvas.compareMode = "overlay" }
                                         XenoPill { Layout.fillWidth: true; text: qsTr("Diff A−B");    active: xenoCanvas.compareMode === "diff";            activeColor: "#A855F7";         onClicked: xenoCanvas.compareMode = "diff" }
@@ -1842,7 +1942,7 @@ Item {
                                     }
 
                                     RowLayout {
-                                        visible: tools.terrain && xenoCanvas.braneSpace === "xenobrane" && xenoCanvas.compareMode !== "overlay"
+                                        visible: root.multiModelCompare && tools.terrain && xenoCanvas.braneSpace === "xenobrane" && xenoCanvas.compareMode !== "overlay"
                                         Layout.fillWidth: true; spacing: 5
                                         ComboBox {
                                             Layout.fillWidth: true; implicitHeight: 24
@@ -1861,6 +1961,7 @@ Item {
 
                                     // Mind Reader Focus Selector (Consensus All vs Individual Model / Distinct Autobrane)
                                     Flow {
+                                        visible: root.multiModelCompare
                                         Layout.fillWidth: true; spacing: 4
                                         XenoPill {
                                             visible: xenoCanvas.braneSpace === "xenobrane"
@@ -2104,7 +2205,13 @@ Item {
                                             border.width: 1; border.color: root.accentCol
                                             Text {
                                                 anchors.centerIn: parent
-                                                text: engine.xenoPortBusy ? qsTr("Porting pins…") : qsTr("Port pins (%1) to models").arg(xenoCanvas.pins.length)
+                                                text: engine.xenoPortBusy
+                                                      ? qsTr("Porting pins…")
+                                                      : (root.singleModelMode
+                                                         ? qsTr("Port pins (%1) to %2")
+                                                               .arg(xenoCanvas.pins.length)
+                                                               .arg(theme.paletteForId(root.primarySingleModelId).displayName || root.primarySingleModelId)
+                                                         : qsTr("Port pins (%1) to models").arg(xenoCanvas.pins.length))
                                                 font.family: "monospace"; font.pixelSize: 11; font.bold: true
                                                 color: (xenoCanvas.pins.length > 0 && root.selectedPortTargets.length > 0) ? root.accentFgCol : theme.textMuted
                                             }

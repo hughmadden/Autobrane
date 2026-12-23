@@ -39,11 +39,8 @@ ApplicationWindow {
         engine.serverScopedUi && !engine.hasBackendInventory
     readonly property var visibleTabIndices: {
         var _s = engine.serverScopedUi
-        var _x = engine.xenobraneAvailable
         var _m = engine.availableModels
-        var out = []
-        if (engine.xenobraneAvailable)
-            out.push(0)
+        var out = [0]
         for (var i = 1; i < theme.tabs.length; ++i) {
             if (engine.isModelAvailable(theme.tabs[i].id))
                 out.push(i)

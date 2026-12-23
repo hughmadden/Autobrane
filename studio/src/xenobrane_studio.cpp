@@ -954,7 +954,22 @@ XenobraneStudioItem::ModelTrace XenobraneStudioItem::parseTraceMap(const QVarian
                           ? tm.value(QStringLiteral("has_autobrane")).toBool()
                           : (!tr.autobraneZProj.empty() && tr.autobraneNumTaps > 0 && tr.autobraneKDim > 0);
     if (tr.hasAutobrane && !tr.autobranePackPath.isEmpty()) {
-        tr.autobraneAtlas = BraneAtlas::loadV1Pack(tr.autobranePackPath);
+        QString resolvedPackPath = tr.autobranePackPath;
+        if (!QFileInfo::exists(resolvedPackPath)) {
+            const QString cacheRoot =
+                QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+            if (!cacheRoot.isEmpty()) {
+                const QString safeModel = QString(tr.modelId).replace(
+                    QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]")), QStringLiteral("_"));
+                const QString baseName = QFileInfo(tr.autobranePackPath).fileName();
+                const QString cached =
+                    QDir(cacheRoot).filePath(QStringLiteral("remote_packs/") + safeModel +
+                                             QLatin1Char('_') + baseName);
+                if (QFileInfo::exists(cached))
+                    resolvedPackPath = cached;
+            }
+        }
+        tr.autobraneAtlas = BraneAtlas::loadV1Pack(resolvedPackPath);
         if (tr.autobraneAtlas && tr.autobraneConceptCount <= 0) {
             tr.autobraneConceptCount = tr.autobraneAtlas->conceptCount();
         }

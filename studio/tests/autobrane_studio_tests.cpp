@@ -3375,8 +3375,8 @@ private slots:
         QVERIFY(!engineClient.hermesEnabled());
         QVERIFY(engineClient.legacyPortTable().isEmpty());
 
-        // Auto-jumped off hidden Xenobrane straight to DeepSeek
-        QTRY_COMPARE(theme.activeTabId(), QStringLiteral("deepseek"));
+        // Tab 0 (Flight Studio) stays active and auto-switches off Build & atlas onto Flight
+        QTRY_COMPARE(theme.activeTab(), 0);
 
         auto find = [win](const QString &name) { return visibleItem(win->contentItem(), name); };
         auto click = [&](const QString &name) {
@@ -3396,10 +3396,10 @@ private slots:
             QVERIFY(img.save(outDir + QStringLiteral("/") + name));
         };
 
-        // Top bar: ONLY DeepSeek visible; Xenobrane & other 6 models hidden; Load/Free VRAM hidden
+        // Top bar: Shared Flight tab (Tab 0) + DeepSeek visible; other 6 models hidden; Load/Free VRAM hidden
+        QVERIFY(find(QStringLiteral("modelTab_xenobrane")) != nullptr);
         QVERIFY(find(QStringLiteral("modelTab_deepseek")) != nullptr);
-        for (const QString &hiddenTab : {QStringLiteral("modelTab_xenobrane"),
-                                         QStringLiteral("modelTab_qwen4"),
+        for (const QString &hiddenTab : {QStringLiteral("modelTab_qwen4"),
                                          QStringLiteral("modelTab_nemochonk"),
                                          QStringLiteral("modelTab_muse"),
                                          QStringLiteral("modelTab_inkling"),
@@ -3409,6 +3409,21 @@ private slots:
         }
         QVERIFY(find(QStringLiteral("topBarLoadBtn")) == nullptr);
         QVERIFY(find(QStringLiteral("topBarFreeVramBtn")) == nullptr);
+
+        // Shared Flight Studio (Tab 0): Build & atlas hidden; Flight + Sculpt visible; ONLY DeepSeek chip visible; compare controls hidden
+        QTRY_VERIFY(find(QStringLiteral("xenoTab_0")) == nullptr);
+        QVERIFY(find(QStringLiteral("xenoTab_1")) != nullptr);
+        QVERIFY(find(QStringLiteral("xenoTab_2")) != nullptr);
+        QVERIFY(find(QStringLiteral("flightModelChip_deepseek")) != nullptr);
+        QVERIFY(find(QStringLiteral("flightModelChip_qwen4")) == nullptr);
+        QVERIFY(find(QStringLiteral("space_xenobrane")) == nullptr);
+        QVERIFY(find(QStringLiteral("view_models")) == nullptr);
+        QVERIFY(find(QStringLiteral("xenoCompareModes")) == nullptr);
+        grab(QStringLiteral("33a_flare_flight_studio.png"));
+
+        // Switch to DeepSeek-V4.1 workspace tab
+        click(QStringLiteral("modelTab_deepseek"));
+        QTRY_COMPARE(theme.activeTabId(), QStringLiteral("deepseek"));
 
         // Sub-tabs: Space hidden; supported tabs visible
         for (const QString &visSub : {QStringLiteral("workspace_deepseek_telemetry"),
@@ -3465,7 +3480,7 @@ private slots:
         QVERIFY(find(QStringLiteral("hermesWatcherCard_deepseek")) == nullptr);
         grab(QStringLiteral("36_flare_deepseek_console.png"));
 
-        // Multi-model remote server (>=2 Flare backends) automatically re-enables Xenobrane + only those 2 models
+        // Multi-model remote server (>=2 Flare backends) automatically re-enables Build & atlas + model compare for those 2 models
         engineClient.ingestStatusJson(QJsonObject{
             {QStringLiteral("active_model"), QStringLiteral("deepseek")},
             {QStringLiteral("backends"),
@@ -3486,6 +3501,11 @@ private slots:
         QVERIFY(find(QStringLiteral("modelTab_deepseek")) != nullptr);
         QVERIFY(find(QStringLiteral("modelTab_qwen4")) != nullptr);
         QVERIFY(find(QStringLiteral("modelTab_nemochonk")) == nullptr);
+        click(QStringLiteral("modelTab_xenobrane"));
+        QTRY_VERIFY(find(QStringLiteral("xenoTab_0")) != nullptr);
+        QVERIFY(find(QStringLiteral("flightModelChip_deepseek")) != nullptr);
+        QVERIFY(find(QStringLiteral("flightModelChip_qwen4")) != nullptr);
+        QVERIFY(find(QStringLiteral("flightModelChip_nemochonk")) == nullptr);
 
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join(QStringLiteral("\n"))));
     }

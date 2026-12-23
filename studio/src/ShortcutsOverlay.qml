@@ -92,11 +92,10 @@ Rectangle {
                     heading: qsTr("Studio")
                     commands: {
                         var list = []
-                        if (engine.xenobraneAvailable)
-                            list.push(["1", qsTr("Open Xenobrane")])
+                        list.push(["1", engine.xenobraneAvailable ? qsTr("Open Xenobrane") : qsTr("Open Flight Studio")])
                         if (overlay.visibleTabCount > 1) {
-                            var startKey = engine.xenobraneAvailable ? 2 : 1
-                            list.push([startKey + " – " + overlay.visibleTabCount, qsTr("Switch models")])
+                            list.push([overlay.visibleTabCount === 2 ? "2" : ("2 – " + overlay.visibleTabCount),
+                                       overlay.visibleTabCount === 2 ? qsTr("Open model workspace") : qsTr("Switch models")])
                         }
                         list.push(["O", qsTr("Toggle live output")])
                         list.push(["Ctrl+R", engine.xenobraneAvailable ? qsTr("Refresh status and bundles") : qsTr("Refresh status")])

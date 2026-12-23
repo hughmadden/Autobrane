@@ -37,7 +37,7 @@ EngineClient::EngineClient(QObject *parent) : QObject(parent) {
         if (m_pollTick % 3 == 0) {
             pollLogs();
         }
-        if (m_pollTick % 6 == 0 && xenobraneAvailable()) {
+        if (m_pollTick % 6 == 0) {
             pollXenobraneBundles();
         }
     });
@@ -276,8 +276,8 @@ void EngineClient::refreshAll() {
         pollSetupJobs();
         pollSpaceJobs();
     }
+    pollXenobraneBundles();
     if (xenobraneAvailable()) {
-        pollXenobraneBundles();
         pollXenobraneBuilds();
     }
 }

@@ -9,7 +9,7 @@ Row {
     property bool showLegend: false
     property bool showInspector: true
     property bool multiModel: false
-    readonly property bool distinctAutobrane: tools.multiModel && tools.surface.braneSpace === "autobrane"
+    readonly property bool distinctAutobrane: Boolean(tools.surface && tools.surface.braneSpace === "autobrane")
     readonly property bool in3D: surface.displayMode === "stack"
     readonly property bool terrain: in3D || surface.displayMode === "map"
     spacing: 3

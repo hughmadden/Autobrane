@@ -16,9 +16,8 @@ Rectangle {
     readonly property bool loaded: modelId !== "" && (engine.activeModel === modelId || !!info?.telemetry?.loaded)
     readonly property int visibleTabCount: {
         var _s = engine.serverScopedUi
-        var _x = engine.xenobraneAvailable
         var _m = engine.availableModels
-        var count = engine.xenobraneAvailable ? 1 : 0
+        var count = 1  // Tab 0 (Shared Flight / Xenobrane) is always visible
         for (var i = 1; i < theme.tabs.length; ++i) {
             if (engine.isModelAvailable(theme.tabs[i].id))
                 ++count
@@ -58,10 +57,9 @@ Rectangle {
                     required property var modelData
                     readonly property bool tabVisible: {
                         var _s = engine.serverScopedUi
-                        var _x = engine.xenobraneAvailable
                         var _m = engine.availableModels
                         if (modelData.isXenobrane)
-                            return engine.xenobraneAvailable
+                            return true
                         return engine.isModelAvailable(modelData.id)
                     }
                     visible: tabVisible
@@ -126,9 +124,17 @@ Rectangle {
                     }
                     ToolTip.delay: 240
                     ToolTip.visible: hovered || visualFocus
-                    ToolTip.text: (bar.visibleTabCount > 1 ? ((modelData.index + 1) + "  ") : "") + modelData.displayName
-                        + (swapping ? " · " + qsTr("Swapping…") : loaded ? " · " + (bar.isRemote ? qsTr("Online") : qsTr("Loaded")) : "")
-                        + (pins > 0 ? " · " + qsTr("%n pins", "", pins) : "")
+                    ToolTip.text: {
+                        var label = (modelData.isXenobrane && !engine.xenobraneAvailable)
+                                    ? qsTr("Flight Studio")
+                                    : modelData.displayName
+                        var prefix = bar.visibleTabCount > 1
+                                     ? (modelData.isXenobrane ? "1  " : "")
+                                     : ""
+                        return prefix + label
+                            + (swapping ? " · " + qsTr("Swapping…") : loaded ? " · " + (bar.isRemote ? qsTr("Online") : qsTr("Loaded")) : "")
+                            + (pins > 0 ? " · " + qsTr("%n pins", "", pins) : "")
+                    }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     onClicked: theme.activeTab = modelData.index
                     Keys.onReturnPressed: click()

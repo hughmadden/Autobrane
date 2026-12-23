@@ -52,7 +52,9 @@ Rectangle {
             return "[think] " + (rflat.length > 130 ? ("…" + rflat.slice(-130)) : rflat)
         }
         if (engine.connected) return qsTr("Listening on %1/v1/live — press O or click to expand").arg(engine.apiBaseUrl)
-        return qsTr("Server offline — press Space to start unloaded")
+        return engine.localServerControl
+               ? qsTr("Server offline — press Space to start unloaded")
+               : qsTr("Disconnected from %1 — press Ctrl+R to reconnect").arg(engine.apiBaseUrl)
     }
 
     implicitHeight: expanded ? Math.max(116, Math.min(maxExpandedHeight, expandedHeight)) : headerHeight

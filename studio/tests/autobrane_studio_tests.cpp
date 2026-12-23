@@ -3268,6 +3268,228 @@ private slots:
         QCOMPARE(remoteFlight.packKDim(), 8);
     }
 
+    void flareSingleModelUiCutsDownUnsupportedControls() {
+        const QByteArray prevOffscreen = qgetenv("AUTOBRANE_OFFSCREEN_TEST");
+        qputenv("AUTOBRANE_OFFSCREEN_TEST", "1");
+        const auto restoreOffscreen = qScopeGuard([prevOffscreen]() {
+            if (prevOffscreen.isEmpty()) qunsetenv("AUTOBRANE_OFFSCREEN_TEST");
+            else qputenv("AUTOBRANE_OFFSCREEN_TEST", prevOffscreen);
+        });
+
+        g_qmlWarnings.clear();
+        g_prevHandler = qInstallMessageHandler(captureQmlMessages);
+        const auto restoreHandler = qScopeGuard([] { qInstallMessageHandler(g_prevHandler); });
+
+        QTemporaryDir tempDir;
+        Translator translator(tempDir.path() + QStringLiteral("/language"));
+        Theme theme(tempDir.path());
+        QCOMPARE(theme.activeTab(), 0);  // Starts on Xenobrane before server status arrives
+
+        EngineClient engineClient;
+        engineClient.setTapSocketPath(tempDir.filePath(QStringLiteral("flare-ui-test.sock")));
+        engineClient.setApiBaseUrl(QStringLiteral("http://127.0.0.1:1"));
+        PortalFilePicker filePicker;
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+        engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+        engine.rootContext()->setContextProperty(QStringLiteral("engine"), &engineClient);
+        engine.rootContext()->setContextProperty(QStringLiteral("filePicker"), &filePicker);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+
+        QVERIFY2(!engine.rootObjects().isEmpty(), "Failed to load qrc:/Main.qml");
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(win != nullptr);
+        win->resize(1440, 920);
+        win->show();
+        QVERIFY(QTest::qWaitForWindowExposed(win, 3000));
+
+        // Inject realistic single-model remote Flare /status payload
+        engineClient.ingestStatusJson(QJsonObject{
+            {QStringLiteral("active_model"), QStringLiteral("deepseek")},
+            {QStringLiteral("swapping"), false},
+            {QStringLiteral("server_config"),
+             QJsonObject{
+                 {QStringLiteral("auto_load"), true},
+                 {QStringLiteral("start_unloaded"), false},
+                 {QStringLiteral("hermes_enabled"), false},
+                 {QStringLiteral("legacy_ports"), QJsonObject{}},
+             }},
+            {QStringLiteral("hardware"),
+             QJsonObject{
+                 {QStringLiteral("cpu_threads"), 20},
+                 {QStringLiteral("gpus"), QJsonArray{}},
+                 {QStringLiteral("has_sidecar_gpu"), false},
+                 {QStringLiteral("host_ram_total_mb"), 124608},
+                 {QStringLiteral("host_ram_avail_mb"), 7954},
+             }},
+            {QStringLiteral("backends"),
+             QJsonObject{
+                 {QStringLiteral("deepseek"),
+                  QJsonObject{
+                      {QStringLiteral("id"), QStringLiteral("deepseek")},
+                      {QStringLiteral("family"), QStringLiteral("flare_deepseek_v4")},
+                      {QStringLiteral("compiled"), true},
+                      {QStringLiteral("display_name"), QStringLiteral("DeepSeek-V4.1")},
+                      {QStringLiteral("model_id"), QStringLiteral("DeepSeek-V4.1-Flash")},
+                      {QStringLiteral("files_present"), true},
+                      {QStringLiteral("autobrane_pack_present"), true},
+                      {QStringLiteral("space_pack_present"), false},
+                      {QStringLiteral("space_pack_path"), QString()},
+                      {QStringLiteral("rs_lens_path"), QString()},
+                      {QStringLiteral("legacy_port"), 0},
+                      {QStringLiteral("lora_supported"), true},
+                      {QStringLiteral("num_layers"), 40},
+                      {QStringLiteral("hidden_dim"), 5120},
+                      {QStringLiteral("max_ctx"), 1048576},
+                      {QStringLiteral("enable_spec"), true},
+                      {QStringLiteral("enable_vision"), true},
+                      {QStringLiteral("telemetry"),
+                       QJsonObject{
+                           {QStringLiteral("loaded"), true},
+                           {QStringLiteral("last_prefill_tps"), 249.0},
+                           {QStringLiteral("last_decode_tps"), 72.8},
+                           {QStringLiteral("kv_used_tokens"), 640},
+                           {QStringLiteral("kv_max_tokens"), 18044160},
+                       }},
+                  }},
+             }},
+        });
+        QCoreApplication::processEvents();
+
+        // Capability flags
+        QVERIFY(engineClient.hasBackendInventory());
+        QVERIFY(engineClient.serverScopedUi());
+        QVERIFY(engineClient.allBackendsRemote());
+        QVERIFY(!engineClient.xenobraneAvailable());
+        QCOMPARE(engineClient.availableModels(), QStringList{QStringLiteral("deepseek")});
+        QVERIFY(engineClient.isModelAvailable(QStringLiteral("deepseek")));
+        for (const QString &other : {QStringLiteral("qwen4"), QStringLiteral("nemochonk"),
+                                     QStringLiteral("muse"), QStringLiteral("inkling"),
+                                     QStringLiteral("braid"), QStringLiteral("cascade")}) {
+            QVERIFY(!engineClient.isModelAvailable(other));
+        }
+        QVERIFY(engineClient.isRemoteBackend(QStringLiteral("deepseek")));
+        QVERIFY(!engineClient.supportsSpaceTab(QStringLiteral("deepseek")));
+        QVERIFY(!engineClient.supportsRsLens(QStringLiteral("deepseek")));
+        QVERIFY(!engineClient.hermesEnabled());
+        QVERIFY(engineClient.legacyPortTable().isEmpty());
+
+        // Auto-jumped off hidden Xenobrane straight to DeepSeek
+        QTRY_COMPARE(theme.activeTabId(), QStringLiteral("deepseek"));
+
+        auto find = [win](const QString &name) { return visibleItem(win->contentItem(), name); };
+        auto click = [&](const QString &name) {
+            auto *button = find(name);
+            QVERIFY2(button && button->isEnabled(), qPrintable("Missing or disabled: " + name));
+            const auto pos = button->mapToScene(button->boundingRect().center()).toPoint();
+            QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, pos);
+            QCoreApplication::processEvents();
+        };
+        const QString outDir = qEnvironmentVariable("AUTOBRANE_SCREENSHOT_DIR",
+                                                     QStringLiteral("/tmp/autobrane_studio_verify"));
+        QDir().mkpath(outDir);
+        auto grab = [&](const QString &name) {
+            QTest::qWait(180);
+            const QImage img = win->grabWindow();
+            QVERIFY(!img.isNull());
+            QVERIFY(img.save(outDir + QStringLiteral("/") + name));
+        };
+
+        // Top bar: ONLY DeepSeek visible; Xenobrane & other 6 models hidden; Load/Free VRAM hidden
+        QVERIFY(find(QStringLiteral("modelTab_deepseek")) != nullptr);
+        for (const QString &hiddenTab : {QStringLiteral("modelTab_xenobrane"),
+                                         QStringLiteral("modelTab_qwen4"),
+                                         QStringLiteral("modelTab_nemochonk"),
+                                         QStringLiteral("modelTab_muse"),
+                                         QStringLiteral("modelTab_inkling"),
+                                         QStringLiteral("modelTab_braid"),
+                                         QStringLiteral("modelTab_cascade")}) {
+            QVERIFY2(find(hiddenTab) == nullptr, qPrintable("Expected hidden: " + hiddenTab));
+        }
+        QVERIFY(find(QStringLiteral("topBarLoadBtn")) == nullptr);
+        QVERIFY(find(QStringLiteral("topBarFreeVramBtn")) == nullptr);
+
+        // Sub-tabs: Space hidden; supported tabs visible
+        for (const QString &visSub : {QStringLiteral("workspace_deepseek_telemetry"),
+                                      QStringLiteral("workspace_deepseek_autobrane"),
+                                      QStringLiteral("workspace_deepseek_affect"),
+                                      QStringLiteral("workspace_deepseek_lens"),
+                                      QStringLiteral("workspace_deepseek_console"),
+                                      QStringLiteral("workspace_deepseek_loom"),
+                                      QStringLiteral("workspace_deepseek_decisions")}) {
+            QVERIFY2(find(visSub) != nullptr, qPrintable("Expected visible: " + visSub));
+        }
+        QVERIFY(find(QStringLiteral("workspace_deepseek_space")) == nullptr);
+
+        // Telemetry: Model setup, Runtime Configure, Unload, and LoRA Mode/Precision hidden
+        QVERIFY(find(QStringLiteral("toggleSetup_deepseek")) == nullptr);
+        QVERIFY(find(QStringLiteral("toggleSettings_deepseek")) == nullptr);
+        QVERIFY(find(QStringLiteral("unloadModelBtn_deepseek")) == nullptr);
+        click(QStringLiteral("toggleLora_deepseek"));
+        QVERIFY(find(QStringLiteral("loraModePrecisionRow_deepseek")) == nullptr);
+        grab(QStringLiteral("33_flare_deepseek_telemetry.png"));
+
+        // Autobrane: Concept Library hides → XENOBRANE when single-model
+        click(QStringLiteral("workspace_deepseek_autobrane"));
+        emit engineClient.conceptLibraryLoaded(
+            QStringLiteral("deepseek"),
+            QVariantMap{
+                {QStringLiteral("atoms"),
+                 QVariantList{QVariantMap{
+                     {QStringLiteral("atom_id"), QStringLiteral("xi_0001")},
+                     {QStringLiteral("label"), QStringLiteral("Parser AST")},
+                     {QStringLiteral("status"), QStringLiteral("verified")},
+                     {QStringLiteral("causal_verified"), true},
+                     {QStringLiteral("causal_ratio"), 4.15},
+                 }}},
+            });
+        QCoreApplication::processEvents();
+        QVERIFY(find(QStringLiteral("conceptToXenoBtn_xi_0001")) == nullptr);
+        grab(QStringLiteral("34_flare_deepseek_autobrane.png"));
+
+        // Lens lab: Jacobian hides R-S lens; Live lens canvas hides Word Space 3D & R/S Compare
+        click(QStringLiteral("workspace_deepseek_lens"));
+        click(QStringLiteral("lensTab_jacobian"));
+        QVERIFY(find(QStringLiteral("jacMode_deepseek_spectrum")) != nullptr);
+        QVERIFY(find(QStringLiteral("jacMode_deepseek_token_causal")) != nullptr);
+        QVERIFY(find(QStringLiteral("jacMode_deepseek_rs_lens")) == nullptr);
+        grab(QStringLiteral("35_flare_deepseek_lens.png"));
+        click(QStringLiteral("lensTab_live"));
+        QVERIFY(find(QStringLiteral("addWidget_deepseek_logit_race")) != nullptr);
+        QVERIFY(find(QStringLiteral("addWidget_deepseek_word_space")) == nullptr);
+        QVERIFY(find(QStringLiteral("addWidget_deepseek_rs_compare")) == nullptr);
+
+        // Console: Hermes watcher card hidden when hermes_enabled=false & legacy_port=0
+        click(QStringLiteral("workspace_deepseek_console"));
+        QVERIFY(find(QStringLiteral("hermesWatcherCard_deepseek")) == nullptr);
+        grab(QStringLiteral("36_flare_deepseek_console.png"));
+
+        // Multi-model remote server (>=2 Flare backends) automatically re-enables Xenobrane + only those 2 models
+        engineClient.ingestStatusJson(QJsonObject{
+            {QStringLiteral("active_model"), QStringLiteral("deepseek")},
+            {QStringLiteral("backends"),
+             QJsonObject{
+                 {QStringLiteral("deepseek"),
+                  QJsonObject{{QStringLiteral("id"), QStringLiteral("deepseek")},
+                              {QStringLiteral("family"), QStringLiteral("flare_deepseek_v4")},
+                              {QStringLiteral("compiled"), true}}},
+                 {QStringLiteral("qwen4"),
+                  QJsonObject{{QStringLiteral("id"), QStringLiteral("qwen4")},
+                              {QStringLiteral("family"), QStringLiteral("flare")},
+                              {QStringLiteral("compiled"), true}}},
+             }},
+        });
+        QCoreApplication::processEvents();
+        QVERIFY(engineClient.xenobraneAvailable());
+        QVERIFY(find(QStringLiteral("modelTab_xenobrane")) != nullptr);
+        QVERIFY(find(QStringLiteral("modelTab_deepseek")) != nullptr);
+        QVERIFY(find(QStringLiteral("modelTab_qwen4")) != nullptr);
+        QVERIFY(find(QStringLiteral("modelTab_nemochonk")) == nullptr);
+
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join(QStringLiteral("\n"))));
+    }
+
 private:
     static void writeFile(const QString &path, const QByteArray &contents) {
         QFile file(path);

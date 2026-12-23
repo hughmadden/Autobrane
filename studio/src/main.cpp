@@ -54,7 +54,8 @@ int main(int argc, char *argv[]) {
     parser.addVersionOption();
     QCommandLineOption apiOpt({QStringLiteral("a"), QStringLiteral("api-url")},
                               QStringLiteral("Autobrane server base URL"), QStringLiteral("url"),
-                              QStringLiteral("http://127.0.0.1:8010"));
+                              qEnvironmentVariable("AUTOBRANE_API_URL",
+                                                   QStringLiteral("http://127.0.0.1:8010")));
     QCommandLineOption tabOpt({QStringLiteral("t"), QStringLiteral("tab")},
                               QStringLiteral("Initial top-level tab id (xenobrane, qwen4, ...)"),
                               QStringLiteral("id"));

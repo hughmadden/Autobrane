@@ -26,15 +26,18 @@ EngineClient::EngineClient(QObject *parent) : QObject(parent) {
         ++m_pollTick;
         if (m_pollTick % 2 == 0) {
             pollHardware();
-            pollSetupJobs();
-            pollSpaceJobs();
+            if (!allBackendsRemote()) {
+                pollSetupJobs();
+                pollSpaceJobs();
+            }
             pollAutobraneJobs();
-            pollXenobraneBuilds();
+            if (xenobraneAvailable())
+                pollXenobraneBuilds();
         }
         if (m_pollTick % 3 == 0) {
             pollLogs();
         }
-        if (m_pollTick % 6 == 0) {
+        if (m_pollTick % 6 == 0 && xenobraneAvailable()) {
             pollXenobraneBundles();
         }
     });
@@ -140,6 +143,7 @@ void EngineClient::setApiBaseUrl(const QString &url) {
     const QString prevStream = tapStreamUrl();
     m_apiBaseUrl = trimmed;
     emit apiBaseUrlChanged();
+    emit capabilitiesChanged();
     if (tapStreamUrl() != prevStream)
         emit tapStreamUrlChanged();
     refreshAll();
@@ -178,6 +182,74 @@ bool EngineClient::localServerControl() const {
 #endif
 }
 
+QStringList EngineClient::availableModels() const {
+    if (!m_hasServerInventory)
+        return {};
+    return m_serverModelIds;
+}
+
+bool EngineClient::isRemoteBackend(const QString &modelId) const {
+    if (modelId.isEmpty())
+        return false;
+    const QVariantMap info = m_backends.value(modelId).toMap();
+    const QString family = info.value(QStringLiteral("family")).toString().toLower();
+    return family.startsWith(QStringLiteral("flare"));
+}
+
+bool EngineClient::allBackendsRemote() const {
+    const QStringList models = availableModels();
+    if (models.isEmpty())
+        return false;
+    for (const QString &id : models) {
+        if (!isRemoteBackend(id))
+            return false;
+    }
+    return true;
+}
+
+bool EngineClient::serverScopedUi() const {
+    if (hasBackendInventory()) {
+        const QStringList models = availableModels();
+        return models.size() <= 1 || allBackendsRemote();
+    }
+    return !localServerControl() && qEnvironmentVariableIsEmpty("AUTOBRANE_OFFSCREEN_TEST");
+}
+
+bool EngineClient::xenobraneAvailable() const {
+    if (!serverScopedUi())
+        return true;
+    return hasBackendInventory() && availableModels().size() >= 2;
+}
+
+bool EngineClient::isModelAvailable(const QString &modelId) const {
+    if (modelId.isEmpty())
+        return false;
+    if (!serverScopedUi())
+        return true;
+    if (!hasBackendInventory())
+        return false;
+    const QStringList models = availableModels();
+    for (const QString &id : models) {
+        if (id.compare(modelId, Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool EngineClient::supportsSpaceTab(const QString &modelId) const {
+    if (!isRemoteBackend(modelId))
+        return true;
+    const QVariantMap info = m_backends.value(modelId).toMap();
+    return info.value(QStringLiteral("space_pack_present")).toBool();
+}
+
+bool EngineClient::supportsRsLens(const QString &modelId) const {
+    if (!isRemoteBackend(modelId))
+        return true;
+    const QVariantMap info = m_backends.value(modelId).toMap();
+    return !info.value(QStringLiteral("rs_lens_path")).toString().trimmed().isEmpty();
+}
+
 QNetworkRequest EngineClient::makeJsonRequest(const QString &path) const {
     QNetworkRequest req(QUrl(m_apiBaseUrl + path));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -200,10 +272,14 @@ void EngineClient::refreshAll() {
     pollHardware();
     pollLiveSnapshot();
     pollLogs();
-    pollSetupJobs();
-    pollSpaceJobs();
-    pollXenobraneBundles();
-    pollXenobraneBuilds();
+    if (!allBackendsRemote()) {
+        pollSetupJobs();
+        pollSpaceJobs();
+    }
+    if (xenobraneAvailable()) {
+        pollXenobraneBundles();
+        pollXenobraneBuilds();
+    }
 }
 
 void EngineClient::pollStatus() {
@@ -371,11 +447,32 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
         ingestHardwareJson(obj.value(QStringLiteral("hardware")).toObject());
 
     if (obj.contains(QStringLiteral("backends")) && obj.value(QStringLiteral("backends")).isObject()) {
+        static const QStringList kOrder = {QStringLiteral("qwen4"),     QStringLiteral("nemochonk"),
+                                           QStringLiteral("deepseek"),  QStringLiteral("muse"),
+                                           QStringLiteral("inkling"),   QStringLiteral("braid"),
+                                           QStringLiteral("cascade")};
         const QJsonObject bks = obj.value(QStringLiteral("backends")).toObject();
-        for (auto it = bks.begin(); it != bks.end(); ++it) {
-            if (it.value().isObject())
-                m_backends.insert(it.key(), it.value().toObject().toVariantMap());
+        QStringList nextIds;
+        for (const QString &id : kOrder) {
+            if (!bks.contains(id) || !bks.value(id).isObject())
+                continue;
+            const QJsonObject bObj = bks.value(id).toObject();
+            if (bObj.contains(QStringLiteral("compiled")) && !bObj.value(QStringLiteral("compiled")).toBool())
+                continue;
+            nextIds.append(id);
         }
+        for (auto it = bks.begin(); it != bks.end(); ++it) {
+            if (!it.value().isObject())
+                continue;
+            const QJsonObject bObj = it.value().toObject();
+            m_backends.insert(it.key(), bObj.toVariantMap());
+            if (!nextIds.contains(it.key()) &&
+                (!bObj.contains(QStringLiteral("compiled")) || bObj.value(QStringLiteral("compiled")).toBool())) {
+                nextIds.append(it.key());
+            }
+        }
+        m_hasServerInventory = true;
+        m_serverModelIds = nextIds;
     }
     bool cfgChanged = false;
     if (obj.contains(QStringLiteral("server_config")) &&
@@ -383,6 +480,7 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
         const QJsonObject sc = obj.value(QStringLiteral("server_config")).toObject();
         const bool al = sc.value(QStringLiteral("auto_load")).toBool(m_autoLoad);
         const bool su = sc.value(QStringLiteral("start_unloaded")).toBool(m_startUnloaded);
+        m_hermesEnabled = sc.value(QStringLiteral("hermes_enabled")).toBool(false);
         if (al != m_autoLoad) { m_autoLoad = al; cfgChanged = true; }
         if (su != m_startUnloaded) { m_startUnloaded = su; cfgChanged = true; }
     }
@@ -407,6 +505,7 @@ void EngineClient::ingestStatusJson(const QJsonObject &obj) {
     }
     if (cfgChanged)
         emit serverConfigChanged();
+    emit capabilitiesChanged();
     emit statusChanged();
 }
 
@@ -566,10 +665,13 @@ QVariantList EngineClient::legacyPortTable() const {
                                        QStringLiteral("deepseek"),  QStringLiteral("muse"),
                                        QStringLiteral("inkling"),   QStringLiteral("braid"),
                                        QStringLiteral("cascade")};
+    const QStringList ids = m_hasServerInventory ? m_serverModelIds : kOrder;
     QVariantList rows;
-    for (const QString &id : kOrder) {
+    for (const QString &id : ids) {
         const QVariantMap info = m_backends.value(id).toMap();
         if (info.isEmpty())
+            continue;
+        if (info.value(QStringLiteral("legacy_port")).toInt(0) <= 0)
             continue;
         QVariantMap row;
         row.insert(QStringLiteral("id"), id);

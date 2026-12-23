@@ -2005,6 +2005,8 @@ Item {
                                                 }
                                             }
                                             Rectangle {
+                                                objectName: "conceptToXenoBtn_" + atomId
+                                                visible: engine.xenobraneAvailable
                                                 Layout.fillWidth: true; height: 20; radius: 3
                                                 color: pxMa.containsMouse ? Qt.rgba(0.22, 0.74, 0.97, 0.24) : root.cellCol
                                                 border.width: 1; border.color: "#38BDF8"

@@ -12,7 +12,19 @@ Rectangle {
     implicitHeight: 58
     readonly property bool compact: width < 1180
     readonly property var info: modelId && engine.backends ? engine.backends[modelId] : null
+    readonly property bool isRemote: modelId !== "" && (engine.backends, engine.isRemoteBackend(modelId))
     readonly property bool loaded: modelId !== "" && (engine.activeModel === modelId || !!info?.telemetry?.loaded)
+    readonly property int visibleTabCount: {
+        var _s = engine.serverScopedUi
+        var _x = engine.xenobraneAvailable
+        var _m = engine.availableModels
+        var count = engine.xenobraneAvailable ? 1 : 0
+        for (var i = 1; i < theme.tabs.length; ++i) {
+            if (engine.isModelAvailable(theme.tabs[i].id))
+                ++count
+        }
+        return count
+    }
     readonly property string statusText: engine.serverBusy ? qsTr("Switching…") : !engine.connected ? qsTr("Offline")
                                   : engine.swapping ? qsTr("Swapping…") : engine.activeModel || qsTr("Online")
     readonly property string gpu: engine.primaryGpuName.length ? qsTr("GPU %1 / %2 GB")
@@ -44,6 +56,15 @@ Rectangle {
                 delegate: AbstractButton {
                     id: tab
                     required property var modelData
+                    readonly property bool tabVisible: {
+                        var _s = engine.serverScopedUi
+                        var _x = engine.xenobraneAvailable
+                        var _m = engine.availableModels
+                        if (modelData.isXenobrane)
+                            return engine.xenobraneAvailable
+                        return engine.isModelAvailable(modelData.id)
+                    }
+                    visible: tabVisible
                     readonly property bool selected: theme.activeTab === modelData.index
                     readonly property var backend: !modelData.isXenobrane && engine.backends ? engine.backends[modelData.id] : null
                     readonly property bool loaded: !modelData.isXenobrane && (engine.activeModel === modelData.id || !!backend?.telemetry?.loaded)
@@ -105,8 +126,8 @@ Rectangle {
                     }
                     ToolTip.delay: 240
                     ToolTip.visible: hovered || visualFocus
-                    ToolTip.text: (modelData.index + 1) + "  " + modelData.displayName
-                        + (swapping ? " · " + qsTr("Swapping…") : loaded ? " · " + qsTr("Loaded") : "")
+                    ToolTip.text: (bar.visibleTabCount > 1 ? ((modelData.index + 1) + "  ") : "") + modelData.displayName
+                        + (swapping ? " · " + qsTr("Swapping…") : loaded ? " · " + (bar.isRemote ? qsTr("Online") : qsTr("Loaded")) : "")
                         + (pins > 0 ? " · " + qsTr("%n pins", "", pins) : "")
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                     onClicked: theme.activeTab = modelData.index
@@ -153,7 +174,8 @@ Rectangle {
                            engine.hasSidecarGpu ? engine.sidecarGpuName : "", bar.ram].filter(Boolean).join("\n")
         }
         StudioButton {
-            visible: engine.connected && bar.modelId !== ""
+            objectName: "topBarLoadBtn"
+            visible: engine.connected && bar.modelId !== "" && !bar.isRemote
             enabled: !engine.swapping
             text: engine.swapping ? qsTr("Loading…") : bar.loaded ? qsTr("Unload") : qsTr("Load")
             accent: bar.accent
@@ -162,7 +184,8 @@ Rectangle {
             onClicked: engine.toggleModelLoaded(bar.modelId)
         }
         StudioButton {
-            visible: engine.connected && !bar.loaded && (engine.activeModel !== "" || !bar.modelId)
+            objectName: "topBarFreeVramBtn"
+            visible: engine.connected && !bar.loaded && !engine.allBackendsRemote && !bar.isRemote && (engine.activeModel !== "" || !bar.modelId)
             text: qsTr("Free VRAM")
             enabled: !engine.swapping
             tip: qsTr("Unload active model and keep API online at 0 B GPU VRAM")

@@ -20,6 +20,14 @@ Item {
     // 0 = Logit lens, 1 = Jacobian lens, 2 = Swap, 3 = Logit race, 4 = Thought chain, 5 = Live lens canvas
     property int activeLensTab: 0
     property string jacMode: "spectrum"  // "spectrum" | "token_causal" | "rs_lens"
+    readonly property bool rsLensSupported: (engine.backends, engine.supportsRsLens(root.modelId))
+    readonly property bool spaceSupported: (engine.backends, engine.supportsSpaceTab(root.modelId))
+    onRsLensSupportedChanged: {
+        if (!root.rsLensSupported && root.jacMode === "rs_lens") {
+            root.jacMode = "spectrum"
+            jacCanvas.displayMode = "spectrum"
+        }
+    }
     property int logitTopKVal: 8
     property int srcLayerVal: 4
     property int dstLayerVal: -1
@@ -926,12 +934,17 @@ Item {
                             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
                             Text { text: qsTr("Mode:"); font.pixelSize: 12; color: theme.textMuted }
                             Repeater {
-                                model: [
-                                    { id: "spectrum",     label: qsTr("Spectrum") },
-                                    { id: "token_causal", label: qsTr("Token causal") },
-                                    { id: "rs_lens",      label: qsTr("R-S lens") }
-                                ]
+                                model: {
+                                    var modes = [
+                                        { id: "spectrum",     label: qsTr("Spectrum") },
+                                        { id: "token_causal", label: qsTr("Token causal") }
+                                    ]
+                                    if (root.rsLensSupported)
+                                        modes.push({ id: "rs_lens", label: qsTr("R-S lens") })
+                                    return modes
+                                }
                                 delegate: Rectangle {
+                                    objectName: "jacMode_" + root.modelId + "_" + modelData.id
                                     readonly property bool on: root.jacMode === modelData.id
                                     height: 24; width: jmTxt.implicitWidth + 14; radius: 3
                                     color: on ? Qt.rgba(root.secondaryCol.r, root.secondaryCol.g, root.secondaryCol.b, 0.24) : root.cellCol
@@ -3206,17 +3219,23 @@ Item {
                         anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; spacing: 6
                         Text { text: qsTr("Add widget"); font.pixelSize: 12; color: theme.textMuted }
                         Repeater {
-                            model: [
-                                { t: "logit_race", l: "Logit Race" },
-                                { t: "word_space", l: "Word Space 3D" },
-                                { t: "flow_volume", l: "Flow Volume" },
-                                { t: "poincare_disk", l: "Poincaré" },
-                                { t: "depth_matrix", l: "Depth Matrix" },
-                                { t: "stream_anatomy", l: "Streams" },
-                                { t: "dynamic_temp", l: "Dyn Temp" },
-                                { t: "rs_compare", l: "R/S Compare" }
-                            ]
+                            model: {
+                                var widgets = [
+                                    { t: "logit_race", l: "Logit Race" }
+                                ]
+                                if (root.spaceSupported)
+                                    widgets.push({ t: "word_space", l: "Word Space 3D" })
+                                widgets.push({ t: "flow_volume", l: "Flow Volume" })
+                                widgets.push({ t: "poincare_disk", l: "Poincaré" })
+                                widgets.push({ t: "depth_matrix", l: "Depth Matrix" })
+                                widgets.push({ t: "stream_anatomy", l: "Streams" })
+                                widgets.push({ t: "dynamic_temp", l: "Dyn Temp" })
+                                if (root.rsLensSupported)
+                                    widgets.push({ t: "rs_compare", l: "R/S Compare" })
+                                return widgets
+                            }
                             delegate: Rectangle {
+                                objectName: "addWidget_" + root.modelId + "_" + modelData.t
                                 height: 22; width: awTxt.implicitWidth + 12; radius: 3
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
                                 Text { id: awTxt; anchors.centerIn: parent; text: "+ " + modelData.l; font.family: "monospace"; font.pixelSize: 11; color: theme.textPrimary }

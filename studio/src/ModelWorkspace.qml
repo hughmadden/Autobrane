@@ -26,6 +26,8 @@ Item {
     property color accentFgCol: "white"
 
     readonly property bool isBraid: modelId === "braid"
+    readonly property bool isRemoteBackend: (engine.backends, engine.isRemoteBackend(modelId))
+    readonly property bool spaceTabVisible: (engine.backends, engine.supportsSpaceTab(modelId))
     readonly property var modelMeta: (engine.backends && engine.backends[modelId])
                                      ? engine.backends[modelId] : ({})
     readonly property bool loadedNow: engine.activeModel === modelId || Boolean(modelMeta && modelMeta.telemetry && modelMeta.telemetry.loaded)
@@ -73,20 +75,27 @@ Item {
         }
     }
 
+    onSpaceTabVisibleChanged: {
+        if (!ws.spaceTabVisible && ws.currentSubPage === 4)
+            ws.currentSubPage = 0
+    }
+
     readonly property var subPages: {
         var list = [
-            { id: "telemetry", label: qsTr("Telemetry") },
-            { id: "autobrane", label: qsTr("Autobrane") },
-            { id: "affect",    label: qsTr("Affect lab") },
-            { id: "lens",      label: qsTr("Lens lab") },
-            { id: "space",     label: qsTr("Space") },
-            { id: "console",   label: qsTr("Console") },
-            { id: "loom",      label: qsTr("Loom") },
-            { id: "decisions", label: qsTr("Decisions") }
+            { id: "telemetry", label: qsTr("Telemetry"),  pageIndex: 0 },
+            { id: "autobrane", label: qsTr("Autobrane"),  pageIndex: 1 },
+            { id: "affect",    label: qsTr("Affect lab"), pageIndex: 2 },
+            { id: "lens",      label: qsTr("Lens lab"),   pageIndex: 3 }
         ]
+        if (ws.spaceTabVisible) {
+            list.push({ id: "space", label: qsTr("Space"), pageIndex: 4 })
+        }
+        list.push({ id: "console",   label: qsTr("Console"),   pageIndex: 5 })
+        list.push({ id: "loom",      label: qsTr("Loom"),      pageIndex: 6 })
+        list.push({ id: "decisions", label: qsTr("Decisions"), pageIndex: 7 })
         if (isBraid) {
-            list.push({ id: "selves", label: qsTr("Selves") })
-            list.push({ id: "links",  label: qsTr("Links") })
+            list.push({ id: "selves", label: qsTr("Selves"), pageIndex: 8 })
+            list.push({ id: "links",  label: qsTr("Links"),  pageIndex: 9 })
         }
         return list
     }
@@ -118,10 +127,9 @@ Item {
                     model: ws.subPages
                     delegate: StudioTab {
                         required property var modelData
-                        required property int index
                         objectName: "workspace_" + ws.modelId + "_" + modelData.id
                         text: modelData.label
-                        selected: ws.currentSubPage === index
+                        selected: ws.currentSubPage === modelData.pageIndex
                         compact: ws.isBraid ? ws.width < 1380 : ws.width < 1220
                         Layout.fillHeight: true
                         accent: ws.accentCol
@@ -135,7 +143,7 @@ Item {
                             return ""
                         }
                         badgeColor: modelData.id === "autobrane" ? "#f1b461" : modelData.id === "affect" && ws.activeSteeringCount ? "#63ceae" : ws.secondaryCol
-                        onClicked: ws.currentSubPage = index
+                        onClicked: ws.currentSubPage = modelData.pageIndex
                     }
                 }
                 Item { Layout.fillWidth: true }
@@ -163,7 +171,7 @@ Item {
                 }
                 Text {
                     visible: ws.width >= 1080
-                    text: ws.loadedNow ? qsTr("In VRAM") : qsTr("Standby")
+                    text: ws.loadedNow ? (ws.isRemoteBackend ? qsTr("Online") : qsTr("In VRAM")) : qsTr("Standby")
                     font.pixelSize: 12
                     color: ws.loadedNow ? "#71d5ad" : theme.textMuted
                 }

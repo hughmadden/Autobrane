@@ -26,6 +26,12 @@ class EngineClient : public QObject {
     Q_PROPERTY(QVariantMap lastSwap READ lastSwap NOTIFY statusChanged)
     Q_PROPERTY(QVariantMap lastWatcherEvent READ lastWatcherEvent NOTIFY statusChanged)
     Q_PROPERTY(QVariantMap backends READ backends NOTIFY statusChanged)
+    Q_PROPERTY(QStringList availableModels READ availableModels NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool hasBackendInventory READ hasBackendInventory NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool allBackendsRemote READ allBackendsRemote NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool serverScopedUi READ serverScopedUi NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool xenobraneAvailable READ xenobraneAvailable NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool hermesEnabled READ hermesEnabled NOTIFY capabilitiesChanged)
     Q_PROPERTY(QStringList logs READ logs NOTIFY logsChanged)
 
     // Hardware-agnostic dynamic telemetry (populated exclusively from /v1/hardware & /status)
@@ -152,6 +158,12 @@ public:
     QVariantMap lastSwap() const { return m_lastSwap; }
     QVariantMap lastWatcherEvent() const { return m_lastWatcherEvent; }
     QVariantMap backends() const { return m_backends; }
+    QStringList availableModels() const;
+    bool hasBackendInventory() const { return m_hasServerInventory; }
+    bool allBackendsRemote() const;
+    bool serverScopedUi() const;
+    bool xenobraneAvailable() const;
+    bool hermesEnabled() const { return m_hermesEnabled; }
     QStringList logs() const { return m_logs; }
 
     QVariantList gpus() const { return m_gpus; }
@@ -257,6 +269,10 @@ public:
     Q_INVOKABLE void pollXenobraneBuilds();
 
     Q_INVOKABLE QVariantMap modelInfo(const QString &modelId) const;
+    Q_INVOKABLE bool isModelAvailable(const QString &modelId) const;
+    Q_INVOKABLE bool isRemoteBackend(const QString &modelId) const;
+    Q_INVOKABLE bool supportsSpaceTab(const QString &modelId) const;
+    Q_INVOKABLE bool supportsRsLens(const QString &modelId) const;
     Q_INVOKABLE int armedPinCount(const QString &modelId) const;
     Q_INVOKABLE bool isModelLoaded(const QString &modelId) const;
     Q_INVOKABLE QString autobranePackPath(const QString &modelId) const;
@@ -479,6 +495,7 @@ signals:
     void tapSocketPathChanged();
     void tapStreamUrlChanged();
     void statusChanged();
+    void capabilitiesChanged();
     void hardwareChanged();
     void logsChanged();
     void setupJobsChanged();
@@ -581,6 +598,9 @@ private:
     QVariantMap m_lastSwap;
     QVariantMap m_lastWatcherEvent;
     QVariantMap m_backends;
+    bool m_hasServerInventory = false;
+    QStringList m_serverModelIds;
+    bool m_hermesEnabled = false;
     QStringList m_logs;
 
     QVariantList m_gpus;

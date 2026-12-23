@@ -17,6 +17,8 @@ Item {
 
     property string rawResponse: ""
     property int rawStatusCode: 0
+    readonly property var legacyPorts: (engine.backends, engine.activeModel, engine.connected, engine.legacyPortTable())
+    readonly property bool showHermesCard: engine.hermesEnabled || root.legacyPorts.length > 0
 
     ListModel {
         id: lexModel
@@ -37,10 +39,10 @@ Item {
         ColumnLayout {
             width: parent.width - 24; x: 12; y: 12; spacing: 12
 
-            // ── TOP ROW: LIVE LOGS + HERMES WATCHER & LEGACY PORT ALIAS TABLE ────────────────
+            // ── TOP ROW: LIVE LOGS + OPTIONAL HERMES WATCHER & LEGACY PORT ALIAS TABLE ───────
             GridLayout {
                 Layout.fillWidth: true
-                columns: root.width >= 980 ? 2 : 1
+                columns: (root.showHermesCard && root.width >= 980) ? 2 : 1
                 columnSpacing: 12; rowSpacing: 12
 
                 // Live autobrane-serve logs
@@ -79,8 +81,10 @@ Item {
                     }
                 }
 
-                // Hermes Switch-Watcher Feed + Legacy Port-Alias Status Table
+                // Hermes Switch-Watcher Feed + Legacy Port-Alias Status Table (hidden when unused)
                 Rectangle {
+                    objectName: "hermesWatcherCard_" + root.modelId
+                    visible: root.showHermesCard
                     Layout.fillWidth: true; Layout.preferredHeight: 280
                     radius: Math.min(6, theme.radius > 0 ? theme.radius : 6)
                     color: root.panelCol; border.width: 1; border.color: root.borderCol
@@ -112,7 +116,7 @@ Item {
                         ListView {
                             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
                             spacing: 4
-                            model: (engine.backends, engine.activeModel, engine.connected, engine.legacyPortTable())
+                            model: root.legacyPorts
                             delegate: Rectangle {
                                 width: ListView.view ? ListView.view.width : 0
                                 height: 24; radius: 3

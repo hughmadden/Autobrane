@@ -9,6 +9,8 @@ Rectangle {
     property color cellCol: "#202835"
     property color borderCol: "#2b3442"
     property color accentCol: "#F59E0B"
+    property int visibleTabCount: 8
+    property bool activeModelRemote: false
     signal closeRequested()
     MouseArea { anchors.fill: parent; onClicked: overlay.closeRequested() }
 
@@ -88,18 +90,27 @@ Rectangle {
                 spacing: 36
                 Group {
                     heading: qsTr("Studio")
-                    commands: [
-                        ["1", qsTr("Open Xenobrane")],
-                        ["2 – 8", qsTr("Switch models")],
-                        ["O", qsTr("Toggle live output")],
-                        ["Ctrl+R", qsTr("Refresh status and bundles")],
-                        [qsTr("Space"), qsTr("Start or stop the server")],
-                        ["L", qsTr("Load or unload this model")],
-                        ["R", qsTr("Restart the server")],
-                        ["?", qsTr("Show keyboard shortcuts")],
-                        ["Esc", qsTr("Close help or leave a text field")],
-                        ["Q", qsTr("Quit Autobrane")]
-                    ]
+                    commands: {
+                        var list = []
+                        if (engine.xenobraneAvailable)
+                            list.push(["1", qsTr("Open Xenobrane")])
+                        if (overlay.visibleTabCount > 1) {
+                            var startKey = engine.xenobraneAvailable ? 2 : 1
+                            list.push([startKey + " – " + overlay.visibleTabCount, qsTr("Switch models")])
+                        }
+                        list.push(["O", qsTr("Toggle live output")])
+                        list.push(["Ctrl+R", engine.xenobraneAvailable ? qsTr("Refresh status and bundles") : qsTr("Refresh status")])
+                        if (engine.localServerControl)
+                            list.push([qsTr("Space"), qsTr("Start or stop the server")])
+                        if (!overlay.activeModelRemote && !engine.allBackendsRemote)
+                            list.push(["L", qsTr("Load or unload this model")])
+                        if (engine.localServerControl)
+                            list.push(["R", qsTr("Restart the server")])
+                        list.push(["?", qsTr("Show keyboard shortcuts")])
+                        list.push(["Esc", qsTr("Close help or leave a text field")])
+                        list.push(["Q", qsTr("Quit Autobrane")])
+                        return list
+                    }
                 }
                 Group {
                     heading: qsTr("Models and flights")
@@ -111,7 +122,7 @@ Rectangle {
                         [qsTr("Wheel"), qsTr("Move through layers in full stack")],
                         [qsTr("Ctrl+wheel"), qsTr("Zoom the surface")],
                         [qsTr("Shift+click"), qsTr("Add an excitation pin")],
-                        [qsTr("Right-click"), qsTr("Add an ablation pin on Xenobrane")]
+                        [qsTr("Right-click"), engine.xenobraneAvailable ? qsTr("Add an ablation pin on Xenobrane") : qsTr("Add an ablation pin")]
                     ]
                 }
             }

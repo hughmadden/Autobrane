@@ -4,7 +4,7 @@ Native Qt6 Quick Omarchy desktop studio for Autobrane multi-model inference, Xen
 
 ## Using the studio
 
-Choose Xenobrane or a model from the logo bar. Hover over a logo for its name and shortcut, or over the server status for hardware details. Each workspace uses a softer version of its model palette, with the original colors on model markers and traces. Small badges track pinned concepts, steering vectors, and loaded vocabulary packs.
+Choose Xenobrane or a model from the logo bar (when connected to a single-model or remote Flare server, Studio automatically hides unconfigured models, multi-model comparison, and local-only VRAM controls so only supported tools are shown). Hover over a logo for its name and shortcut, or over the server status for hardware details. Each workspace uses a softer version of its model palette, with the original colors on model markers and traces. Small badges track pinned concepts, steering vectors, and loaded vocabulary packs.
 
 - **Build & atlas** aligns two to seven models against the same probes. Switch between mutual 25-nearest-neighbor overlap and linear CKA. The mean excludes self-comparisons. Hover over a cell for its pair and precise score. The labeled preview uses sample data. Opening an XBRN v2 file reads its saved alignment matrices locally.
 - **Multi-model flight** and **Autobrane** share camera presets, globe and flat views, a full layer stack, and an optional legend. Use **Inspector** to make room for the surface. **Adjust** opens the display sliders. Hover over a ranked concept to locate it, click to highlight it, or use **+** to add a sculpt pin. **Sculpt & port pins** transfers pins to selected model workspaces.

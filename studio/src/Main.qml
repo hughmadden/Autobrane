@@ -33,8 +33,48 @@ ApplicationWindow {
 
     readonly property string activeModelTabId:
         (theme.activeTab > 0 && theme.activeTab < theme.tabs.length) ? theme.tabs[theme.activeTab].id : ""
+    readonly property bool activeModelRemote:
+        activeModelTabId.length > 0 && (engine.backends, engine.isRemoteBackend(activeModelTabId))
+    readonly property bool awaitingRemoteInventory:
+        engine.serverScopedUi && !engine.hasBackendInventory
+    readonly property var visibleTabIndices: {
+        var _s = engine.serverScopedUi
+        var _x = engine.xenobraneAvailable
+        var _m = engine.availableModels
+        var out = []
+        if (engine.xenobraneAvailable)
+            out.push(0)
+        for (var i = 1; i < theme.tabs.length; ++i) {
+            if (engine.isModelAvailable(theme.tabs[i].id))
+                out.push(i)
+        }
+        return out
+    }
     readonly property bool textInputFocused:
         win.activeFocusItem !== null && typeof win.activeFocusItem.selectByMouse === "boolean"
+
+    function ensureVisibleActiveTab() {
+        var vis = win.visibleTabIndices
+        if (!vis || vis.length === 0)
+            return
+        if (vis.indexOf(theme.activeTab) >= 0)
+            return
+        var activeIdx = engine.activeModel.length > 0 ? theme.indexForId(engine.activeModel) : -1
+        if (activeIdx >= 0 && vis.indexOf(activeIdx) >= 0) {
+            theme.activeTab = activeIdx
+            return
+        }
+        theme.activeTab = vis[0]
+    }
+
+    function selectVisibleTabSlot(slot) {
+        var vis = win.visibleTabIndices
+        if (!vis || vis.length <= 1 || slot < 0 || slot >= vis.length)
+            return
+        theme.activeTab = vis[slot]
+    }
+
+    Component.onCompleted: ensureVisibleActiveTab()
 
     // Jump directly to a specific model tab and optionally a sub-page index (e.g. 1 = AUTOBRANE)
     function jumpToModelSubPage(modelId, subPageIndex) {
@@ -87,6 +127,10 @@ ApplicationWindow {
                 globalTapScope.lastModelKey = engine.activeModel
                 globalTapScope.clearDynamicTokens()
             }
+            win.ensureVisibleActiveTab()
+        }
+        function onCapabilitiesChanged() {
+            win.ensureVisibleActiveTab()
         }
     }
 
@@ -120,19 +164,19 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputFocused && !(win.activeFocusItem instanceof AbstractButton) && !win.helpVisible
+        enabled: engine.localServerControl && !win.textInputFocused && !(win.activeFocusItem instanceof AbstractButton) && !win.helpVisible
         onActivated: engine.toggleServer(win.activeModelTabId)
     }
     Shortcut {
         sequence: "L"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputFocused && engine.connected && win.activeModelTabId.length > 0 && !engine.swapping
+        enabled: !win.activeModelRemote && !win.textInputFocused && engine.connected && win.activeModelTabId.length > 0 && !engine.swapping
         onActivated: engine.toggleModelLoaded(win.activeModelTabId)
     }
     Shortcut {
         sequence: "R"
         context: Qt.ApplicationShortcut
-        enabled: !win.textInputFocused && !engine.serverBusy
+        enabled: engine.localServerControl && !win.textInputFocused && !engine.serverBusy
         onActivated: engine.restartServer(win.activeModelTabId)
     }
     Shortcut {
@@ -158,14 +202,14 @@ ApplicationWindow {
     }
     Shortcut { sequence: "Q"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: Qt.quit() }
     Shortcut { sequence: "Ctrl+R"; context: Qt.ApplicationShortcut; onActivated: engine.refreshAll() }
-    Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 0 }
-    Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 1 }
-    Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 2 }
-    Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 3 }
-    Shortcut { sequence: "5"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 4 }
-    Shortcut { sequence: "6"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 5 }
-    Shortcut { sequence: "7"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 6 }
-    Shortcut { sequence: "8"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused; onActivated: theme.activeTab = 7 }
+    Shortcut { sequence: "1"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 1; onActivated: win.selectVisibleTabSlot(0) }
+    Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 1; onActivated: win.selectVisibleTabSlot(1) }
+    Shortcut { sequence: "3"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 2; onActivated: win.selectVisibleTabSlot(2) }
+    Shortcut { sequence: "4"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 3; onActivated: win.selectVisibleTabSlot(3) }
+    Shortcut { sequence: "5"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 4; onActivated: win.selectVisibleTabSlot(4) }
+    Shortcut { sequence: "6"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 5; onActivated: win.selectVisibleTabSlot(5) }
+    Shortcut { sequence: "7"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 6; onActivated: win.selectVisibleTabSlot(6) }
+    Shortcut { sequence: "8"; context: Qt.ApplicationShortcut; enabled: !win.textInputFocused && win.visibleTabIndices.length > 7; onActivated: win.selectVisibleTabSlot(7) }
 
     // Right-to-left languages mirror the window; Translator sets Qt.application.layoutDirection.
     Item {
@@ -185,9 +229,47 @@ ApplicationWindow {
                 onToggleHelp: win.helpVisible = !win.helpVisible
             }
 
+            // ── REMOTE CONNECT PLACEHOLDER (avoids flashing multi-model Xenobrane before /status) ─
+            Rectangle {
+                visible: win.awaitingRemoteInventory
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: win.groundCol
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 12
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: engine.lastError.length > 0
+                              ? qsTr("Unable to reach %1").arg(engine.apiBaseUrl)
+                              : qsTr("Connecting to %1…").arg(engine.apiBaseUrl)
+                        font.pixelSize: 16; font.weight: Font.DemiBold
+                        color: theme.textPrimary
+                    }
+                    Text {
+                        visible: engine.lastError.length > 0
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.maximumWidth: 540
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        text: engine.lastError
+                        font.family: "monospace"; font.pixelSize: 12
+                        color: theme.textMuted
+                    }
+                    StudioButton {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: qsTr("Reconnect")
+                        accent: win.accentCol
+                        primary: true
+                        onClicked: engine.refreshAll()
+                    }
+                }
+            }
+
             // ── MAIN WORKSPACE STACK (Tab 0 = Xenobrane, Tabs 1..7 = Model Workspaces) ───────────
             StackLayout {
                 id: rootStack
+                visible: !win.awaitingRemoteInventory
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 currentIndex: theme.activeTab
@@ -276,6 +358,8 @@ ApplicationWindow {
             cellCol: win.cellCol
             borderCol: win.borderCol
             accentCol: win.accentCol
+            visibleTabCount: win.visibleTabIndices.length
+            activeModelRemote: win.activeModelRemote
             onCloseRequested: win.helpVisible = false
             z: 100
         }

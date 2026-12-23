@@ -22,6 +22,7 @@ Item {
                                 ? engine.backends[root.modelId] : ({})
     readonly property var tel: (info && info.telemetry) ? info.telemetry : ({})
     readonly property bool isLoaded: engine.activeModel === root.modelId || Boolean(tel && tel.loaded)
+    readonly property bool isRemoteBackend: (engine.backends, engine.isRemoteBackend(root.modelId))
 
     readonly property bool isTieredMoE: root.modelId === "nemochonk" || root.modelId === "deepseek" || root.modelId === "cascade"
     readonly property bool isLoopModel: root.modelId === "inkling" || root.modelId === "braid"
@@ -262,8 +263,9 @@ Item {
                             }
                         }
 
-                        // Primary GPU bar
+                        // Primary GPU bar (hidden on remote 0-VRAM Flare sidecars)
                         ColumnLayout {
+                            visible: !root.isRemoteBackend || engine.primaryVramTotalMb > 0
                             Layout.fillWidth: true; spacing: 3
                             RowLayout {
                                 Layout.fillWidth: true
@@ -289,6 +291,21 @@ Item {
                             TechBar {
                                 fraction: engine.primaryVramTotalMb > 0 ? (engine.primaryVramUsedMb / engine.primaryVramTotalMb) : 0
                                 fillCol: root.accentCol
+                            }
+                        }
+
+                        RowLayout {
+                            visible: root.isRemoteBackend && engine.primaryVramTotalMb <= 0
+                            Layout.fillWidth: true
+                            Text {
+                                text: qsTr("Remote Flare backend · 0 B local VRAM")
+                                font.pixelSize: 13; color: theme.textPrimary
+                                Layout.fillWidth: true; elide: Text.ElideRight
+                            }
+                            Text {
+                                text: root.isLoaded ? qsTr("Online") : qsTr("Standby")
+                                font.family: "monospace"; font.pixelSize: 12; font.bold: true
+                                color: root.isLoaded ? "#71d5ad" : theme.textMuted
                             }
                         }
 
@@ -340,13 +357,18 @@ Item {
                         Flow {
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
-                                model: [
-                                    { k: qsTr("Prefill"), v: (root.tel.last_prefill_tps || 0).toFixed(1) + " t/s" },
-                                    { k: qsTr("Decode"),  v: (root.tel.last_decode_tps || 0).toFixed(1) + " t/s" },
-                                    { k: qsTr("L1 hit"),  v: ((root.tel.l1_hit_rate || 0) * 100).toFixed(0) + "%" },
-                                    { k: qsTr("L1+L2"),   v: ((root.tel.l1_plus_l2_hit_rate || 0) * 100).toFixed(0) + "%" },
-                                    { k: qsTr("KV used"), v: (root.tel.kv_used_tokens || 0) + "/" + (root.tel.kv_max_tokens || 0) }
-                                ]
+                                model: {
+                                    var items = [
+                                        { k: qsTr("Prefill"), v: (root.tel.last_prefill_tps || 0).toFixed(1) + " t/s" },
+                                        { k: qsTr("Decode"),  v: (root.tel.last_decode_tps || 0).toFixed(1) + " t/s" }
+                                    ]
+                                    if (!root.isRemoteBackend) {
+                                        items.push({ k: qsTr("L1 hit"), v: ((root.tel.l1_hit_rate || 0) * 100).toFixed(0) + "%" })
+                                        items.push({ k: qsTr("L1+L2"),  v: ((root.tel.l1_plus_l2_hit_rate || 0) * 100).toFixed(0) + "%" })
+                                    }
+                                    items.push({ k: qsTr("KV used"), v: (root.tel.kv_used_tokens || 0) + "/" + (root.tel.kv_max_tokens || 0) })
+                                    return items
+                                }
                                 delegate: Rectangle {
                                     height: 22; width: kpiTxt.implicitWidth + 12
                                     radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
@@ -383,6 +405,7 @@ Item {
                             }
                             StudioButton {
                                 objectName: "toggleSetup_" + root.modelId
+                                visible: !root.isRemoteBackend
                                 text: root.setupOpen ? qsTr("Hide setup") : qsTr("Model setup")
                                 tip: qsTr("Download weights or prepare a native NVFP4 pack")
                                 compact: true
@@ -401,12 +424,14 @@ Item {
 
                         Text {
                             text: (root.info.model_id || root.displayName) + "  ·  " +
-                                  (root.info.files_present ? qsTr("Weights detected") : qsTr("Weights not local yet"))
+                                  (root.isRemoteBackend
+                                   ? (root.isLoaded ? qsTr("Remote Flare online") : qsTr("Remote Flare standby"))
+                                   : (root.info.files_present ? qsTr("Weights detected") : qsTr("Weights not local yet")))
                             font.pixelSize: 13; color: theme.textPrimary
                             elide: Text.ElideRight; Layout.fillWidth: true
                         }
 
-                        // Load / Swap / Unload (0 B) / Start Unloaded Buttons
+                        // Load / Swap / Unload (0 B) / Start Unloaded Buttons (remote Flare shows Refresh/Reconnect only)
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
@@ -414,15 +439,25 @@ Item {
                                 Layout.fillWidth: true
                                 text: engine.serverBusy ? qsTr("Switching…")
                                     : !engine.connected ? (engine.localServerControl ? qsTr("Start without loading weights") : qsTr("Reconnect"))
+                                    : root.isRemoteBackend ? qsTr("Refresh status")
                                     : root.isLoaded ? qsTr("Reload model") : qsTr("Load model")
                                 enabled: !engine.serverBusy
                                 accent: root.accentCol
                                 active: true
-                                onClicked: engine.connected ? engine.swapModel(root.modelId)
-                                           : (engine.localServerControl ? engine.startServerUnloaded() : engine.refreshAll())
+                                onClicked: {
+                                    if (!engine.connected) {
+                                        if (engine.localServerControl) engine.startServerUnloaded()
+                                        else engine.refreshAll()
+                                    } else if (root.isRemoteBackend) {
+                                        engine.refreshAll()
+                                    } else {
+                                        engine.swapModel(root.modelId)
+                                    }
+                                }
                             }
                             StudioButton {
-                                visible: engine.connected
+                                objectName: "unloadModelBtn_" + root.modelId
+                                visible: engine.connected && !root.isRemoteBackend
                                 text: qsTr("Unload")
                                 tip: qsTr("Release all model weights from VRAM")
                                 onClicked: engine.unloadAll()
@@ -435,30 +470,34 @@ Item {
                             }
                         }
 
-                        // Server API & Decision-Mode Toggle Chips (Start Unloaded / Auto-Load / Auto-Think)
+                        // Server API & Decision-Mode Toggle Chips (Start Unloaded / Auto-Load hidden for remote Flare)
                         RowLayout {
                             Layout.fillWidth: true; spacing: 6
                             Repeater {
-                                model: [
-                                    {
-                                        key: "startUnloaded",
-                                        label: qsTr("Start unloaded"),
-                                        checked: engine.startUnloaded,
-                                        tip: qsTr("Boot HTTP API in 0 B VRAM standby; summon models on demand via LOAD (L) or API")
-                                    },
-                                    {
-                                        key: "autoLoad",
-                                        label: qsTr("Auto-load"),
-                                        checked: engine.autoLoad,
-                                        tip: qsTr("Automatically load model into VRAM when OpenAI / Anthropic / Decisions API requests arrive")
-                                    },
-                                    {
+                                model: {
+                                    var chips = []
+                                    if (!root.isRemoteBackend) {
+                                        chips.push({
+                                            key: "startUnloaded",
+                                            label: qsTr("Start unloaded"),
+                                            checked: engine.startUnloaded,
+                                            tip: qsTr("Boot HTTP API in 0 B VRAM standby; summon models on demand via LOAD (L) or API")
+                                        })
+                                        chips.push({
+                                            key: "autoLoad",
+                                            label: qsTr("Auto-load"),
+                                            checked: engine.autoLoad,
+                                            tip: qsTr("Automatically load model into VRAM when OpenAI / Anthropic / Decisions API requests arrive")
+                                        })
+                                    }
+                                    chips.push({
                                         key: "autoThink",
                                         label: qsTr("Auto-think"),
                                         checked: engine.autoThink,
                                         tip: qsTr("0-output-token Decision probe before every turn sets continuous thinking budget (OFF / 128–4096 / ∞) via POST /v1/auto_think")
-                                    }
-                                ]
+                                    })
+                                    return chips
+                                }
                                 delegate: StudioButton {
                                     required property var modelData
                                     Layout.fillWidth: true
@@ -520,7 +559,7 @@ Item {
                         }
 
                         RowLayout {
-                            visible: root.setupOpen
+                            visible: !root.isRemoteBackend && root.setupOpen
                             Layout.fillWidth: true; spacing: 6
                             Rectangle {
                                 Layout.fillWidth: true; Layout.preferredHeight: 28
@@ -569,7 +608,7 @@ Item {
                         Repeater {
                             model: engine.setupJobs
                             delegate: Rectangle {
-                                visible: modelData.model_key === root.modelId || engine.setupJobs.length <= 2
+                                visible: !root.isRemoteBackend && (modelData.model_key === root.modelId || engine.setupJobs.length <= 2)
                                 Layout.fillWidth: true; Layout.preferredHeight: 42
                                 radius: Math.min(4, theme.radius > 0 ? theme.radius : 4)
                                 color: root.cellCol; border.width: 1; border.color: root.borderCol
@@ -621,14 +660,19 @@ Item {
                             font.pixelSize: 16; font.weight: Font.DemiBold; color: theme.textPrimary
                         }
                         Text {
-                            text: "CTX " + Math.round(Number(root.info.max_ctx || 65536) / 1024) + "K" +
-                                  (root.isTieredMoE ? (" · L2 " + (Number(root.info.l2_ram_gb || 0) > 0 ? (Number(root.info.l2_ram_gb).toFixed(0) + " GB") : "AUTO")) : "") +
-                                  " · KV " + String(root.info.kv_format || "auto").toUpperCase()
+                            text: root.isRemoteBackend
+                                  ? ("CTX " + Math.round(Number(root.info.max_ctx || 0) / 1024) + "K · " + qsTr("Remote Flare") +
+                                     (root.info.enable_vision !== false ? " · " + qsTr("Vision") : "") +
+                                     (root.info.enable_spec !== false ? " · " + qsTr("Speculative") : ""))
+                                  : ("CTX " + Math.round(Number(root.info.max_ctx || 65536) / 1024) + "K" +
+                                     (root.isTieredMoE ? (" · L2 " + (Number(root.info.l2_ram_gb || 0) > 0 ? (Number(root.info.l2_ram_gb).toFixed(0) + " GB") : "AUTO")) : "") +
+                                     " · KV " + String(root.info.kv_format || "auto").toUpperCase())
                             font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
                         }
                         Item { Layout.fillWidth: true }
                         StudioButton {
                             objectName: "toggleSettings_" + root.modelId
+                            visible: !root.isRemoteBackend
                             active: root.settingsOpen
                             accent: root.accentCol
                             compact: true
@@ -636,7 +680,7 @@ Item {
                             onClicked: root.settingsOpen = !root.settingsOpen
                         }
                         Rectangle {
-                            visible: root.configDirty && root.isLoaded
+                            visible: !root.isRemoteBackend && root.configDirty && root.isLoaded
                             implicitHeight: 22; implicitWidth: applyRelTxt.implicitWidth + 16; radius: 3
                             color: Qt.rgba(0.96, 0.62, 0.04, 0.24)
                             border.width: 1; border.color: "#f59e0b"
@@ -653,7 +697,7 @@ Item {
                     }
 
                     Flow {
-                        visible: root.settingsOpen
+                        visible: !root.isRemoteBackend && root.settingsOpen
                         Layout.fillWidth: true
                         spacing: 10
 
@@ -927,8 +971,10 @@ Item {
                         visible: root.loraOpen
                         Layout.fillWidth: true; spacing: 8
 
-                        // Mode & Storage Precision Chips
+                        // Mode & Storage Precision Chips (remote Flare always runs runtime BF16 LoRAs)
                         Flow {
+                            objectName: "loraModePrecisionRow_" + root.modelId
+                            visible: !root.isRemoteBackend
                             Layout.fillWidth: true; spacing: 10
                             Row {
                                 spacing: 4
@@ -994,12 +1040,16 @@ Item {
                                 Text {
                                     anchors.fill: parent; anchors.margins: 5
                                     visible: loraPathInput.text.length === 0
-                                    text: qsTr("Local PEFT LoRA directory or adapter_model.safetensors")
+                                    text: engine.localServerControl
+                                          ? qsTr("Local PEFT LoRA directory or adapter_model.safetensors")
+                                          : qsTr("Server PEFT LoRA path (or click Apply on an adapter below)")
                                     font.family: "monospace"; font.pixelSize: 11; color: theme.textMuted
                                     verticalAlignment: Text.AlignVCenter
                                 }
                             }
                             StudioButton {
+                                objectName: "loraBrowseBtn_" + root.modelId
+                                visible: engine.localServerControl
                                 text: qsTr("Browse")
                                 compact: true
                                 accent: root.secondaryCol
@@ -1034,7 +1084,7 @@ Item {
                             visible: root.loraAvailableList.length > 0
                             Layout.fillWidth: true; spacing: 4
                             Text {
-                                text: qsTr("LOCAL ADAPTERS (%1)").arg(root.loraAvailableList.length)
+                                text: (engine.localServerControl ? qsTr("LOCAL ADAPTERS (%1)") : qsTr("SERVER ADAPTERS (%1)")).arg(root.loraAvailableList.length)
                                 font.family: "monospace"; font.pixelSize: 10; font.bold: true; color: theme.textMuted
                             }
                             Repeater {

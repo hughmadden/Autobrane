@@ -1,6 +1,7 @@
 # Glass-Box AI Lab: `Autobrane` Observability & Mechanistic Testing + Zero-Restart Hot-Reload of Weights on NVIDIA Hyperflare — Demoed Live on `TinyERC3`
 
 **Date:** 2026-12-24 AEDT (`2026-12-23 UTC`)  
+**Published HTML Report:** [turquoisebay.ai/share/flare-autobrane-spark/](https://turquoisebay.ai/share/flare-autobrane-spark/)  
 **Stack Verified:** `MLTQ/Autobrane` (3-Tier Observability & Testing Suite + Native macOS/Linux Studio, **`0 B` Sidecar GPU VRAM**) · `NVIDIA Hyperflare` (**Zero-Restart Hot-Loaded LoRA/Steering/Lexotomy + On-Demand Observatory Taps**, Vision ALWAYS ON) · `JordiHugging/TinyERC3` (`65.3 MiB` Late-Layer LoRA Live Demo Subject)  
 **Public Open-Source Branches:** [`hughmadden/Autobrane` (`flare-integration`)](https://github.com/hughmadden/Autobrane/tree/flare-integration) · [`hughmadden/hyperflare-inference` (`autobrane-overlays-20261223`)](https://github.com/hughmadden/hyperflare-inference/tree/autobrane-overlays-20261223) · [`hughmadden/hyperflare-recipes` (`autobrane-overlays-20261223`)](https://github.com/hughmadden/hyperflare-recipes/tree/autobrane-overlays-20261223)
 
@@ -206,7 +207,7 @@ Rather than giving up Flare's compiled speed, we added **four live capabilities*
 
 1. **Export-Once Hot-Swap LoRA Bays (All 40 Layers, All 8 Projections):**
    - During the one-time export, Flare reserves `4` reusable GPU LoRA bays spanning every layer (`0..39`) and all 8 dense, attention, and shared-expert projections.
-   - Because the bay layout is already wired into the compiled engine, pushing a new LoRA (standard HuggingFace PEFT or native checkpoints) simply drops the weights straight into a bay across all GPUs while live chats keep streaming — **`402.1 ms` on 4 GPUs (`884.1 ms` on 8 GPUs) with `0` dropped tokens**.
+   - Because the bay layout is already wired into the compiled engine, pushing a new LoRA (standard HuggingFace PEFT or native checkpoints) simply drops the weights straight into a bay across all GPUs while live chats keep streaming — **`402.1 ms` across all 4 GPUs with `0` dropped tokens**.
    - **Bit-Exact Idle Parity (`0-ULP`):** Whenever no LoRA is active (or `scale` is turned down to `0.0`), the LoRA path exits immediately, preserving exact Stock outputs (`26/26` tokens matched).
 2. **Instant Live Strength Scrubbing, Unloading & Steering:**
    - Dial any loaded LoRA's strength smoothly (`0.0 ↔ 0.5 ↔ 1.0`) in **`0.6 ms`** for instant A/B testing without reloading weights, or cleanly unload and wipe a bay in **`2.1 ms`** while letting in-flight conversations finish safely.

@@ -153,43 +153,45 @@ flare::FlareHttpConfig resolve_http_config(const ProfileConfig& cfg) {
     return (it != cfg.extra.end()) ? it->second : std::string();
   };
 
-  std::string base_url = get_extra("flare_url");
+  std::string base_url = flare::normalize_base_url(get_extra("flare_url"));
   if (base_url.empty()) {
     if (const char* env_u = std::getenv("AUTOBRANE_FLARE_URL"); env_u && *env_u) {
-      base_url = env_u;
-    } else {
+      base_url = flare::normalize_base_url(env_u);
+    }
+    if (base_url.empty()) {
       base_url = "http://127.0.0.1:8000";
     }
   }
-  std::string admin_url = get_extra("flare_admin_url");
+  std::string admin_url = flare::normalize_base_url(get_extra("flare_admin_url"));
   if (admin_url.empty()) {
     if (const char* env_a = std::getenv("AUTOBRANE_FLARE_ADMIN_URL"); env_a && *env_a) {
-      admin_url = env_a;
-    } else {
+      admin_url = flare::normalize_base_url(env_a);
+    }
+    if (admin_url.empty()) {
       admin_url = base_url;
     }
   }
 
-  std::string api_key = get_extra("flare_api_key");
+  std::string api_key = flare::normalize_bearer_token(get_extra("flare_api_key"));
   if (api_key.empty()) {
-    std::string key_env = get_extra("flare_api_key_env");
+    std::string key_env = flare::normalize_bearer_token(get_extra("flare_api_key_env"));
     if (key_env.empty()) key_env = "FLARE_API_KEY";
     if (const char* env_k = std::getenv(key_env.c_str()); env_k && *env_k) {
-      api_key = env_k;
+      api_key = flare::normalize_bearer_token(env_k);
     }
   }
 
-  std::string admin_api_key = get_extra("flare_admin_api_key");
+  std::string admin_api_key = flare::normalize_bearer_token(get_extra("flare_admin_api_key"));
   if (admin_api_key.empty()) {
-    std::string admin_key_env = get_extra("flare_admin_api_key_env");
+    std::string admin_key_env = flare::normalize_bearer_token(get_extra("flare_admin_api_key_env"));
     if (admin_key_env.empty()) admin_key_env = "FLARE_ADMIN_API_KEY";
     if (const char* env_ak = std::getenv(admin_key_env.c_str()); env_ak && *env_ak) {
-      admin_api_key = env_ak;
+      admin_api_key = flare::normalize_bearer_token(env_ak);
     }
   }
 
-  hc.base_url = flare::normalize_base_url(base_url);
-  hc.admin_url = flare::normalize_base_url(admin_url);
+  hc.base_url = std::move(base_url);
+  hc.admin_url = std::move(admin_url);
   hc.api_key = std::move(api_key);
   hc.admin_api_key = std::move(admin_api_key);
   return hc;

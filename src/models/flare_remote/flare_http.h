@@ -46,11 +46,15 @@ std::string url_encode_segment(const std::string& segment);
 // Strips trailing slashes from a base URL.
 std::string normalize_base_url(std::string url);
 
+// Trims leading/trailing ASCII whitespace from a bearer token (empty if whitespace-only).
+std::string normalize_bearer_token(std::string token);
+
 // Returns true iff `url` targets `cfg.admin_url` with an `/admin` or `/admin/*` path.
 bool is_admin_endpoint_url(const FlareHttpConfig& cfg, const std::string& url);
 
-// Selects the bearer token for `url`: `admin_api_key` (falling back to `api_key` when unset)
-// strictly on `/admin/*` requests against `cfg.admin_url`, and `api_key` only elsewhere.
+// Selects the bearer token for `url`: trimmed `admin_api_key` (falling back to trimmed
+// `api_key` when unset or whitespace-only) strictly on `/admin/*` requests against
+// `cfg.admin_url`, and trimmed `api_key` only elsewhere.
 std::string select_bearer_token(const FlareHttpConfig& cfg, const std::string& url);
 
 class FlareHttpClient {

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <fstream>
 
@@ -28,6 +29,18 @@ std::string to_lower(std::string s) {
   std::transform(s.begin(), s.end(), s.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return s;
+}
+
+std::string trim_ascii(std::string s) {
+  auto is_ws = [](unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+  };
+  std::size_t first = 0;
+  while (first < s.size() && is_ws(static_cast<unsigned char>(s[first]))) ++first;
+  std::size_t last = s.size();
+  while (last > first && is_ws(static_cast<unsigned char>(s[last - 1]))) --last;
+  if (first == 0 && last == s.size()) return s;
+  return s.substr(first, last - first);
 }
 
 std::filesystem::path first_existing(std::initializer_list<std::filesystem::path> candidates) {
@@ -160,11 +173,15 @@ AutobraneConfig build_default_config() {
   {
     ProfileConfig m;
     m.id = "deepseek";
-    const char* env_flare_url = std::getenv("AUTOBRANE_FLARE_URL");
-    const char* env_flare_admin_url = std::getenv("AUTOBRANE_FLARE_ADMIN_URL");
-    const char* env_flare_key_env = std::getenv("AUTOBRANE_FLARE_API_KEY_ENV");
-    const char* env_flare_admin_key_env = std::getenv("AUTOBRANE_FLARE_ADMIN_API_KEY_ENV");
-    const bool flare_env_set = (env_flare_url != nullptr && *env_flare_url != '\0');
+    const auto env_trimmed = [](const char* name) -> std::string {
+      const char* v = std::getenv(name);
+      return (v && *v) ? trim_ascii(std::string(v)) : std::string();
+    };
+    const std::string env_flare_url = env_trimmed("AUTOBRANE_FLARE_URL");
+    const std::string env_flare_admin_url = env_trimmed("AUTOBRANE_FLARE_ADMIN_URL");
+    const std::string env_flare_key_env = env_trimmed("AUTOBRANE_FLARE_API_KEY_ENV");
+    const std::string env_flare_admin_key_env = env_trimmed("AUTOBRANE_FLARE_ADMIN_API_KEY_ENV");
+    const bool flare_env_set = !env_flare_url.empty();
 #if defined(AUTOBRANE_ENABLE_FLARE) && !defined(AUTOBRANE_ENABLE_DEEPSEEK)
     const bool use_flare_default = true;
 #else
@@ -175,16 +192,14 @@ AutobraneConfig build_default_config() {
     m.model_id = "deepseek-v4.1-flash";
     if (use_flare_default) {
       m.extra["flare_url"] =
-          flare_env_set ? std::string(env_flare_url) : std::string("http://127.0.0.1:8000");
-      if (env_flare_admin_url && *env_flare_admin_url) {
-        m.extra["flare_admin_url"] = std::string(env_flare_admin_url);
+          flare_env_set ? env_flare_url : std::string("http://127.0.0.1:8000");
+      if (!env_flare_admin_url.empty()) {
+        m.extra["flare_admin_url"] = env_flare_admin_url;
       }
       m.extra["flare_api_key_env"] =
-          (env_flare_key_env && *env_flare_key_env) ? std::string(env_flare_key_env) : "FLARE_API_KEY";
+          !env_flare_key_env.empty() ? env_flare_key_env : "FLARE_API_KEY";
       m.extra["flare_admin_api_key_env"] =
-          (env_flare_admin_key_env && *env_flare_admin_key_env)
-              ? std::string(env_flare_admin_key_env)
-              : "FLARE_ADMIN_API_KEY";
+          !env_flare_admin_key_env.empty() ? env_flare_admin_key_env : "FLARE_ADMIN_API_KEY";
     }
     m.model_dir = first_existing({
         cfg.data_dir / "models/deepseek-v41-tier5",
@@ -520,13 +535,22 @@ AutobraneConfig load_or_create_config(const std::filesystem::path& path) {
         }
       }
       if (m.family == "flare_deepseek_v4" || m.family == "flare") {
+        for (const char* k : {"flare_url", "flare_admin_url", "flare_api_key", "flare_api_key_env",
+                              "flare_admin_api_key", "flare_admin_api_key_env"}) {
+          if (auto it = m.extra.find(k); it != m.extra.end()) {
+            it->second = trim_ascii(std::move(it->second));
+          }
+        }
         if (m.extra.find("flare_url") == m.extra.end() || m.extra["flare_url"].empty()) {
           const char* env_u = std::getenv("AUTOBRANE_FLARE_URL");
-          m.extra["flare_url"] = (env_u && *env_u) ? std::string(env_u) : "http://127.0.0.1:8000";
+          const std::string trimmed_u = (env_u && *env_u) ? trim_ascii(env_u) : std::string();
+          m.extra["flare_url"] = !trimmed_u.empty() ? trimmed_u : "http://127.0.0.1:8000";
         }
-        if (m.extra.find("flare_admin_url") == m.extra.end()) {
+        if (m.extra.find("flare_admin_url") == m.extra.end() ||
+            m.extra["flare_admin_url"].empty()) {
           if (const char* env_a = std::getenv("AUTOBRANE_FLARE_ADMIN_URL"); env_a && *env_a) {
-            m.extra["flare_admin_url"] = std::string(env_a);
+            const std::string trimmed_a = trim_ascii(env_a);
+            if (!trimmed_a.empty()) m.extra["flare_admin_url"] = trimmed_a;
           }
         }
       }

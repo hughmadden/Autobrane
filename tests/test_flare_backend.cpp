@@ -1996,6 +1996,27 @@ void test_8_split_api_and_admin_keys(MockFlareServer& mock, const std::filesyste
     hc.admin_api_key.clear();
     assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/observatory/info") == "shared-key");
     assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/v1/models") == "shared-key");
+
+    // Whitespace-only admin_api_key trims to empty and falls back cleanly to api_key
+    hc.api_key = "shared-key";
+    hc.admin_api_key = "   ";
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/observatory/info") == "shared-key");
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/v1/models") == "shared-key");
+
+    // Padded tokens trim leading/trailing ASCII whitespace; all-whitespace yields empty
+    hc.api_key = "  serve-key \n";
+    hc.admin_api_key = "  secret  ";
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/loras") == "secret");
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/v1/models") == "serve-key");
+    {
+      flare::FlareHttpClient trimmed_cli(hc);
+      assert(trimmed_cli.config().api_key == "serve-key");
+      assert(trimmed_cli.config().admin_api_key == "secret");
+    }
+    hc.api_key = " \t\r\n ";
+    hc.admin_api_key = "   ";
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/loras").empty());
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/v1/models").empty());
   }
 
   // RAII guard for env vars used in end-to-end backend tests
@@ -2148,6 +2169,80 @@ void test_8_split_api_and_admin_keys(MockFlareServer& mock, const std::filesyste
                             std::istreambuf_iterator<char>());
     assert(saved.find("do-not-persist-secret") == std::string::npos);
     assert(saved.find("flare_admin_api_key_env") != std::string::npos);
+  }
+
+  // 8e. Whitespace-only FLARE_ADMIN_API_KEY falls back to api_key, padded admin key trims cleanly,
+  //     and load_or_create_config trims flare_admin_api_key / flare_api_key on load
+  {
+    EnvGuard g_serve("FLARE_API_KEY");
+    EnvGuard g_admin("FLARE_ADMIN_API_KEY");
+    ::setenv("FLARE_API_KEY", "  shared-token-999 \n", 1);
+    ::setenv("FLARE_ADMIN_API_KEY", "   ", 1);
+
+    {
+      std::lock_guard<std::mutex> lk(mock.state_mu);
+      mock.expected_v1_auth = "Bearer shared-token-999";
+      mock.expected_admin_auth = "Bearer shared-token-999";
+      mock.seen_v1_auths.clear();
+      mock.seen_admin_auths.clear();
+    }
+
+    auto prof = make_flare_profile(mock.base_url());
+    auto backend = create_flare_backend(prof);
+    backend->load(prof, make_cpu_only_hw());
+    backend->unload();
+
+    {
+      std::lock_guard<std::mutex> lk(mock.state_mu);
+      assert(!mock.seen_v1_auths.empty());
+      assert(!mock.seen_admin_auths.empty());
+      for (const auto& h : mock.seen_v1_auths) assert(h == "Bearer shared-token-999");
+      for (const auto& h : mock.seen_admin_auths) assert(h == "Bearer shared-token-999");
+    }
+
+    ::setenv("FLARE_ADMIN_API_KEY", "  secret  ", 1);
+    {
+      std::lock_guard<std::mutex> lk(mock.state_mu);
+      mock.expected_v1_auth = "Bearer shared-token-999";
+      mock.expected_admin_auth = "Bearer secret";
+      mock.seen_v1_auths.clear();
+      mock.seen_admin_auths.clear();
+    }
+
+    auto backend2 = create_flare_backend(prof);
+    backend2->load(prof, make_cpu_only_hw());
+    backend2->unload();
+
+    {
+      std::lock_guard<std::mutex> lk(mock.state_mu);
+      assert(!mock.seen_v1_auths.empty());
+      assert(!mock.seen_admin_auths.empty());
+      for (const auto& h : mock.seen_v1_auths) assert(h == "Bearer shared-token-999");
+      for (const auto& h : mock.seen_admin_auths) assert(h == "Bearer secret");
+    }
+
+    const auto ws_cfg_path = tmp / "ws_keys_config.yaml";
+    {
+      std::ofstream ofs(ws_cfg_path);
+      ofs << "models:\n"
+          << "  - id: deepseek_ws\n"
+          << "    family: flare_deepseek_v4\n"
+          << "    extra:\n"
+          << "      flare_url: \"" << mock.base_url() << "\"\n"
+          << "      flare_api_key: \"  serve-cfg  \"\n"
+          << "      flare_admin_api_key: \"   \"\n"
+          << "  - id: deepseek_pad\n"
+          << "    family: flare_deepseek_v4\n"
+          << "    extra:\n"
+          << "      flare_url: \"" << mock.base_url() << "\"\n"
+          << "      flare_admin_api_key: \"  secret  \"\n";
+    }
+    const AutobraneConfig loaded = load_or_create_config(ws_cfg_path);
+    const ProfileConfig* m_ws = loaded.find_model("deepseek_ws");
+    const ProfileConfig* m_pad = loaded.find_model("deepseek_pad");
+    assert(m_ws != nullptr && m_ws->extra.at("flare_api_key") == "serve-cfg");
+    assert(m_ws->extra.at("flare_admin_api_key").empty());
+    assert(m_pad != nullptr && m_pad->extra.at("flare_admin_api_key") == "secret");
   }
 
   std::cout << "[PASS] 8. Split api_key / admin_api_key strict /admin/* routing, fallback, and config redaction\n";

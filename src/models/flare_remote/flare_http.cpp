@@ -38,10 +38,15 @@ std::string to_lower_ascii(std::string s) {
 }
 
 std::string trim_ascii(std::string s) {
-  auto not_ws = [](unsigned char c) { return c != ' ' && c != '\t' && c != '\r' && c != '\n'; };
-  while (!s.empty() && !not_ws(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
-  while (!s.empty() && !not_ws(static_cast<unsigned char>(s.back()))) s.pop_back();
-  return s;
+  auto is_ws = [](unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+  };
+  std::size_t first = 0;
+  while (first < s.size() && is_ws(static_cast<unsigned char>(s[first]))) ++first;
+  std::size_t last = s.size();
+  while (last > first && is_ws(static_cast<unsigned char>(s[last - 1]))) --last;
+  if (first == 0 && last == s.size()) return s;
+  return s.substr(first, last - first);
 }
 
 std::string extract_http_error_detail(const std::string& body) {
@@ -140,6 +145,10 @@ std::string normalize_base_url(std::string url) {
   return url;
 }
 
+std::string normalize_bearer_token(std::string token) {
+  return trim_ascii(std::move(token));
+}
+
 bool is_admin_endpoint_url(const FlareHttpConfig& cfg, const std::string& url) {
   const std::string admin_base =
       normalize_base_url(cfg.admin_url.empty() ? cfg.base_url : cfg.admin_url);
@@ -171,10 +180,12 @@ bool is_admin_endpoint_url(const FlareHttpConfig& cfg, const std::string& url) {
 }
 
 std::string select_bearer_token(const FlareHttpConfig& cfg, const std::string& url) {
+  const std::string serve_key = normalize_bearer_token(cfg.api_key);
   if (is_admin_endpoint_url(cfg, url)) {
-    return !cfg.admin_api_key.empty() ? cfg.admin_api_key : cfg.api_key;
+    const std::string admin_key = normalize_bearer_token(cfg.admin_api_key);
+    return !admin_key.empty() ? admin_key : serve_key;
   }
-  return cfg.api_key;
+  return serve_key;
 }
 
 std::string url_encode_segment(const std::string& segment) {
@@ -245,14 +256,19 @@ FramedBinary parse_framed_binary(const std::string& body) {
 }
 
 FlareHttpClient::FlareHttpClient(FlareHttpConfig cfg) : cfg_(std::move(cfg)) {
-  cfg_.base_url = normalize_base_url(cfg_.base_url);
-  cfg_.admin_url =
-      cfg_.admin_url.empty() ? cfg_.base_url : normalize_base_url(cfg_.admin_url);
+  cfg_.base_url = normalize_base_url(std::move(cfg_.base_url));
+  cfg_.admin_url = normalize_base_url(std::move(cfg_.admin_url));
+  if (cfg_.admin_url.empty()) cfg_.admin_url = cfg_.base_url;
+  cfg_.api_key = normalize_bearer_token(std::move(cfg_.api_key));
+  cfg_.admin_api_key = normalize_bearer_token(std::move(cfg_.admin_api_key));
 }
 
 void FlareHttpClient::set_config(FlareHttpConfig cfg) {
-  cfg.base_url = normalize_base_url(cfg.base_url);
-  cfg.admin_url = cfg.admin_url.empty() ? cfg.base_url : normalize_base_url(cfg.admin_url);
+  cfg.base_url = normalize_base_url(std::move(cfg.base_url));
+  cfg.admin_url = normalize_base_url(std::move(cfg.admin_url));
+  if (cfg.admin_url.empty()) cfg.admin_url = cfg.base_url;
+  cfg.api_key = normalize_bearer_token(std::move(cfg.api_key));
+  cfg.admin_api_key = normalize_bearer_token(std::move(cfg.admin_api_key));
   std::lock_guard<std::mutex> lk(cfg_mu_);
   cfg_ = std::move(cfg);
 }

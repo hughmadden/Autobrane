@@ -17,7 +17,8 @@ namespace autobrane::flare {
 struct FlareHttpConfig {
   std::string base_url = "http://127.0.0.1:8000";
   std::string admin_url = "http://127.0.0.1:8000";
-  std::string api_key;  // Runtime-only bearer token (never logged or persisted)
+  std::string api_key;        // Runtime-only serving bearer token (never logged or persisted)
+  std::string admin_api_key;  // Optional admin bearer token for /admin/* (falls back to api_key)
   long connect_timeout_s = 10;
   long default_timeout_s = 600;
 };
@@ -44,6 +45,13 @@ std::string url_encode_segment(const std::string& segment);
 
 // Strips trailing slashes from a base URL.
 std::string normalize_base_url(std::string url);
+
+// Returns true iff `url` targets `cfg.admin_url` with an `/admin` or `/admin/*` path.
+bool is_admin_endpoint_url(const FlareHttpConfig& cfg, const std::string& url);
+
+// Selects the bearer token for `url`: `admin_api_key` (falling back to `api_key` when unset)
+// strictly on `/admin/*` requests against `cfg.admin_url`, and `api_key` only elsewhere.
+std::string select_bearer_token(const FlareHttpConfig& cfg, const std::string& url);
 
 class FlareHttpClient {
  public:

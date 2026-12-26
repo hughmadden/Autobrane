@@ -179,9 +179,19 @@ flare::FlareHttpConfig resolve_http_config(const ProfileConfig& cfg) {
     }
   }
 
+  std::string admin_api_key = get_extra("flare_admin_api_key");
+  if (admin_api_key.empty()) {
+    std::string admin_key_env = get_extra("flare_admin_api_key_env");
+    if (admin_key_env.empty()) admin_key_env = "FLARE_ADMIN_API_KEY";
+    if (const char* env_ak = std::getenv(admin_key_env.c_str()); env_ak && *env_ak) {
+      admin_api_key = env_ak;
+    }
+  }
+
   hc.base_url = flare::normalize_base_url(base_url);
   hc.admin_url = flare::normalize_base_url(admin_url);
   hc.api_key = std::move(api_key);
+  hc.admin_api_key = std::move(admin_api_key);
   return hc;
 }
 

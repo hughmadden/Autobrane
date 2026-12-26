@@ -41,7 +41,8 @@ Configure the Flare endpoint either via environment variables or inside `~/.conf
 ### Environment Variables
 - `AUTOBRANE_FLARE_URL`: Base URL for OpenAI-compatible inference (`/v1/chat/completions`, `/v1/completions`, `/v1/models`), e.g. `http://127.0.0.1:8000`.
 - `AUTOBRANE_FLARE_ADMIN_URL`: Optional separate admin/observatory base URL for `/admin/observatory/*`, `/admin/loras`, `/admin/steering`, `/admin/lexotomy` (defaults to `AUTOBRANE_FLARE_URL`; must reach Flare via loopback or an `ssh -L` tunnel).
-- `FLARE_API_KEY` (or custom env var name set via `AUTOBRANE_FLARE_API_KEY_ENV` / `extra.flare_api_key_env`): Optional Bearer token read from the environment at runtime. API keys are never written to `config.yaml`.
+- `FLARE_API_KEY` (or custom env var name set via `AUTOBRANE_FLARE_API_KEY_ENV` / `extra.flare_api_key_env`): Optional serving Bearer token sent on `/v1/*` requests (and used as a fallback on `/admin/*` when `FLARE_ADMIN_API_KEY` is unset). API keys are never written to `config.yaml`.
+- `FLARE_ADMIN_API_KEY` (or custom env var name set via `AUTOBRANE_FLARE_ADMIN_API_KEY_ENV` / `extra.flare_admin_api_key_env`): Optional separate admin Bearer token for split `--api-key-file` / `--admin-api-key-file` Flare servers. Sent strictly on `/admin/*` requests against `flare_admin_url` and never leaked onto `/v1/*` requests.
 - `AUTOBRANE_DISABLE_LOCAL_GPU=1` (or `CUDA_VISIBLE_DEVICES=""`): Force `0 B` local VRAM / skip local CUDA probing in mixed builds.
 
 ### Profile `config.yaml` Example
@@ -55,6 +56,7 @@ models:
       flare_url: http://127.0.0.1:8000
       flare_admin_url: http://127.0.0.1:8000
       flare_api_key_env: FLARE_API_KEY
+      flare_admin_api_key_env: FLARE_ADMIN_API_KEY
       flare_lora_slot: "0"
 ```
 

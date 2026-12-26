@@ -197,6 +197,10 @@ class MockFlareServer {
   std::atomic<int> lexotomy_calls{0};
 
   mutable std::mutex state_mu;
+  std::string expected_v1_auth;
+  std::string expected_admin_auth;
+  std::vector<std::string> seen_v1_auths;
+  std::vector<std::string> seen_admin_auths;
   std::string info_model_id = "deepseek-v4.1-flash";
   std::vector<std::string> served_v1_models = {"deepseek-v4.1-flash"};
   std::map<std::string, float> dynamic_lora_aliases;
@@ -271,8 +275,30 @@ class MockFlareServer {
     return ids;
   }
 
+  bool check_auth(const httplib::Request& req, httplib::Response& res, bool is_admin) {
+    const std::string got = req.get_header_value("Authorization");
+    std::string expected;
+    {
+      std::lock_guard<std::mutex> lk(state_mu);
+      if (is_admin) {
+        seen_admin_auths.push_back(got);
+        expected = expected_admin_auth;
+      } else {
+        seen_v1_auths.push_back(got);
+        expected = expected_v1_auth;
+      }
+    }
+    if (!expected.empty() && got != expected) {
+      res.status = 401;
+      res.set_content(R"({"error":{"message":"unauthorized"}})", "application/json");
+      return false;
+    }
+    return true;
+  }
+
   void register_routes() {
-    svr_.Get("/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+    svr_.Get("/v1/models", [this](const httplib::Request& req, httplib::Response& res) {
+      if (!check_auth(req, res, /*is_admin=*/false)) return;
       json data = json::array();
       {
         std::lock_guard<std::mutex> lk(state_mu);
@@ -287,7 +313,8 @@ class MockFlareServer {
                       "application/json");
     });
 
-    svr_.Get("/admin/observatory/info", [this](const httplib::Request&, httplib::Response& res) {
+    svr_.Get("/admin/observatory/info", [this](const httplib::Request& req, httplib::Response& res) {
+      if (!check_auth(req, res, /*is_admin=*/true)) return;
       json lora_arr = json::array();
       std::string mid;
       {
@@ -340,6 +367,7 @@ class MockFlareServer {
     });
 
     svr_.Post("/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
+      if (!check_auth(req, res, /*is_admin=*/false)) return;
       const json body = json::parse(req.body);
       assert(body.value("stream", false) == true);
       if (strict_aliases.load(std::memory_order_acquire)) {
@@ -730,6 +758,7 @@ class MockFlareServer {
               });
 
     svr_.Post("/admin/steering", [this](const httplib::Request& req, httplib::Response& res) {
+      if (!check_auth(req, res, /*is_admin=*/true)) return;
       ++steering_calls;
       const json body = json::parse(req.body);
       // Verify exact overlays.rs schema keys (no unknown keys!)
@@ -745,6 +774,7 @@ class MockFlareServer {
     });
 
     svr_.Post("/admin/lexotomy", [this](const httplib::Request& req, httplib::Response& res) {
+      if (!check_auth(req, res, /*is_admin=*/true)) return;
       ++lexotomy_calls;
       const json body = json::parse(req.body);
       for (const auto& [k, _] : body.items()) {
@@ -785,7 +815,8 @@ class MockFlareServer {
                                 "application/json");
               });
 
-    svr_.Get("/admin/loras", [this](const httplib::Request&, httplib::Response& res) {
+    svr_.Get("/admin/loras", [this](const httplib::Request& req, httplib::Response& res) {
+      if (!check_auth(req, res, /*is_admin=*/true)) return;
       json arr = json::array();
       {
         std::lock_guard<std::mutex> lk(state_mu);
@@ -796,6 +827,7 @@ class MockFlareServer {
     });
 
     svr_.Post("/admin/loras", [this](const httplib::Request& req, httplib::Response& res) {
+      if (!check_auth(req, res, /*is_admin=*/true)) return;
       ++lora_post_calls;
       assert(req.is_multipart_form_data());
       assert(req.form.has_field("name"));
@@ -870,6 +902,7 @@ class MockFlareServer {
 
     svr_.Delete(R"(/admin/loras/([^/]+))",
                 [this](const httplib::Request& req, httplib::Response& res) {
+                  if (!check_auth(req, res, /*is_admin=*/true)) return;
                   ++lora_delete_calls;
                   const std::string name = req.matches[1];
                   {
@@ -885,7 +918,8 @@ class MockFlareServer {
                 });
 
     svr_.Get("/admin/observatory/taps/stream",
-             [this](const httplib::Request&, httplib::Response& res) {
+             [this](const httplib::Request& req, httplib::Response& res) {
+               if (!check_auth(req, res, /*is_admin=*/true)) return;
                active_tap_streams.fetch_add(1, std::memory_order_acq_rel);
                total_tap_stream_opens.fetch_add(1, std::memory_order_acq_rel);
                res.set_header("Cache-Control", "no-cache");
@@ -1708,13 +1742,12 @@ void test_6_and_7_server_tap_relay_and_pmi_invalidation(MockFlareServer& mock,
   std::vector<std::vector<uint8_t>> received_frames;
 
   std::thread tap_client([&]() {
-    flare::FlareHttpClient fc(flare::FlareHttpConfig{
-        "http://127.0.0.1:" + std::to_string(cfg.port),
-        "http://127.0.0.1:" + std::to_string(cfg.port),
-        "",
-        5,
-        30,
-    });
+    flare::FlareHttpConfig tap_cfg;
+    tap_cfg.base_url = "http://127.0.0.1:" + std::to_string(cfg.port);
+    tap_cfg.admin_url = tap_cfg.base_url;
+    tap_cfg.connect_timeout_s = 5;
+    tap_cfg.default_timeout_s = 30;
+    flare::FlareHttpClient fc(tap_cfg);
     fc.get_framed_stream(
         "http://127.0.0.1:" + std::to_string(cfg.port) + "/v1/taps/stream?fps=4",
         [&](const uint8_t* payload, std::size_t len) -> bool {
@@ -1925,6 +1958,201 @@ void test_6_and_7_server_tap_relay_and_pmi_invalidation(MockFlareServer& mock,
   std::cout << "[PASS] 7. Overlay-aware PmiNullCache invalidation (LoRA/steering/sculpt/lexotomy) + active_lora tagging\n";
 }
 
+void test_8_split_api_and_admin_keys(MockFlareServer& mock, const std::filesystem::path& tmp) {
+  // 8a. Unit checks for strict /admin/* bearer selection and zero leak onto /v1/*
+  {
+    flare::FlareHttpConfig hc;
+    hc.base_url = "http://127.0.0.1:8000";
+    hc.admin_url = "http://127.0.0.1:8000";
+    hc.api_key = "serve-key";
+    hc.admin_api_key = "admin-key";
+
+    assert(flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/admin/observatory/info"));
+    assert(flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/admin/loras?limit=4"));
+    assert(flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/admin"));
+    assert(!flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/v1/models"));
+    assert(!flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/v1/chat/completions"));
+    assert(!flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/admin-fake/info"));
+    assert(!flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/admin/../v1/models"));
+    assert(!flare::is_admin_endpoint_url(hc, "http://127.0.0.1:8000/admin/%2e%2e/v1/models"));
+
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/loras") == "admin-key");
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/v1/chat/completions") == "serve-key");
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/../v1/models") == "serve-key");
+
+    // Distinct admin_url: never send admin_api_key to base_url even if path is /admin/*
+    hc.admin_url = "http://127.0.0.1:8001";
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8001/admin/loras") == "admin-key");
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/loras") == "serve-key");
+
+    // Admin-only key with empty serving key must NOT leak onto /v1/*
+    hc.admin_url = "http://127.0.0.1:8000";
+    hc.api_key.clear();
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/observatory/info") == "admin-key");
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/v1/models").empty());
+
+    // Unset admin_api_key falls back cleanly to api_key on /admin/*
+    hc.api_key = "shared-key";
+    hc.admin_api_key.clear();
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/admin/observatory/info") == "shared-key");
+    assert(flare::select_bearer_token(hc, "http://127.0.0.1:8000/v1/models") == "shared-key");
+  }
+
+  // RAII guard for env vars used in end-to-end backend tests
+  struct EnvGuard {
+    std::string name;
+    bool had_old = false;
+    std::string old_val;
+    explicit EnvGuard(std::string n) : name(std::move(n)) {
+      if (const char* v = std::getenv(name.c_str())) {
+        had_old = true;
+        old_val = v;
+      }
+    }
+    ~EnvGuard() {
+      if (had_old) ::setenv(name.c_str(), old_val.c_str(), 1);
+      else ::unsetenv(name.c_str());
+    }
+  };
+
+  struct MockAuthReset {
+    MockFlareServer& m;
+    ~MockAuthReset() {
+      std::lock_guard<std::mutex> lk(m.state_mu);
+      m.expected_v1_auth.clear();
+      m.expected_admin_auth.clear();
+      m.seen_v1_auths.clear();
+      m.seen_admin_auths.clear();
+    }
+  } auth_reset{mock};
+
+  const auto lora_dir = create_test_lora(tmp / "split_auth_loras", "split-auth-adapter");
+
+  // 8b. End-to-end split keys via FLARE_API_KEY + FLARE_ADMIN_API_KEY on shared base/admin URL
+  {
+    EnvGuard g_serve("FLARE_API_KEY");
+    EnvGuard g_admin("FLARE_ADMIN_API_KEY");
+    ::setenv("FLARE_API_KEY", "serve-token-xyz", 1);
+    ::setenv("FLARE_ADMIN_API_KEY", "admin-token-abc", 1);
+
+    {
+      std::lock_guard<std::mutex> lk(mock.state_mu);
+      mock.expected_v1_auth = "Bearer serve-token-xyz";
+      mock.expected_admin_auth = "Bearer admin-token-abc";
+      mock.seen_v1_auths.clear();
+      mock.seen_admin_auths.clear();
+    }
+
+    auto prof = make_flare_profile(mock.base_url());
+    auto backend = create_flare_backend(prof);
+    backend->load(prof, make_cpu_only_hw());
+
+    Prompt pr;
+    pr.messages_json = R"([{"role":"user","content":"ping"}])";
+    GenerateParams gp;
+    gp.max_new_tokens = 16;
+    std::string out_text;
+    std::atomic<bool> cancel{false};
+    (void)backend->generate(
+        pr, gp,
+        [&](const TokenDelta& d) {
+          out_text += d.text;
+          return true;
+        },
+        cancel);
+    assert(!out_text.empty());
+
+    auto* lora_ext = dynamic_cast<LoraExtension*>(backend.get());
+    assert(lora_ext != nullptr);
+    LoraLoadSpec lspec;
+    lspec.path = lora_dir;
+    lspec.scale = 0.75f;
+    lspec.mode = LoraMode::Runtime;
+    lspec.dtype = LoraStorageDtype::BF16;
+    lora_ext->set_lora(lspec);
+    lora_ext->clear_lora();
+
+    // Verify get_framed_stream sends admin key on /admin/observatory/taps/stream
+    flare::FlareHttpConfig stream_cfg;
+    stream_cfg.base_url = mock.base_url();
+    stream_cfg.admin_url = mock.base_url();
+    stream_cfg.api_key = "serve-token-xyz";
+    stream_cfg.admin_api_key = "admin-token-abc";
+    flare::FlareHttpClient stream_cli(stream_cfg);
+    std::atomic<bool> stop_stream{false};
+    std::thread pusher([&]() {
+      std::this_thread::sleep_for(std::chrono::milliseconds(60));
+      mock.push_tap_packet(make_itap_packet(TapPhase::Idle, 4, MockFlareServer::kH, 1, -1, 0));
+    });
+    const bool stream_ok = stream_cli.get_framed_stream(
+        mock.base_url() + "/admin/observatory/taps/stream",
+        [&](const uint8_t*, std::size_t) {
+          stop_stream.store(true, std::memory_order_release);
+          return false;
+        },
+        &stop_stream);
+    pusher.join();
+    assert(stream_ok);
+
+    backend->unload();
+
+    std::lock_guard<std::mutex> lk(mock.state_mu);
+    assert(!mock.seen_v1_auths.empty());
+    assert(!mock.seen_admin_auths.empty());
+    for (const auto& h : mock.seen_v1_auths) {
+      assert(h == "Bearer serve-token-xyz");
+    }
+    for (const auto& h : mock.seen_admin_auths) {
+      assert(h == "Bearer admin-token-abc");
+    }
+  }
+
+  // 8c. Fallback: unset FLARE_ADMIN_API_KEY falls back to FLARE_API_KEY on /admin/*
+  {
+    EnvGuard g_serve("FLARE_API_KEY");
+    EnvGuard g_admin("FLARE_ADMIN_API_KEY");
+    ::setenv("FLARE_API_KEY", "shared-token-999", 1);
+    ::unsetenv("FLARE_ADMIN_API_KEY");
+
+    {
+      std::lock_guard<std::mutex> lk(mock.state_mu);
+      mock.expected_v1_auth = "Bearer shared-token-999";
+      mock.expected_admin_auth = "Bearer shared-token-999";
+      mock.seen_v1_auths.clear();
+      mock.seen_admin_auths.clear();
+    }
+
+    auto prof = make_flare_profile(mock.base_url());
+    auto backend = create_flare_backend(prof);
+    backend->load(prof, make_cpu_only_hw());
+    backend->unload();
+
+    std::lock_guard<std::mutex> lk(mock.state_mu);
+    assert(!mock.seen_v1_auths.empty());
+    assert(!mock.seen_admin_auths.empty());
+    for (const auto& h : mock.seen_v1_auths) assert(h == "Bearer shared-token-999");
+    for (const auto& h : mock.seen_admin_auths) assert(h == "Bearer shared-token-999");
+  }
+
+  // 8d. save_config must redact raw flare_admin_api_key while preserving flare_admin_api_key_env
+  {
+    AutobraneConfig cfg = build_default_config();
+    auto prof = make_flare_profile(mock.base_url());
+    prof.extra["flare_admin_api_key"] = "do-not-persist-secret";
+    prof.extra["flare_admin_api_key_env"] = "FLARE_ADMIN_API_KEY";
+    cfg.models = {prof};
+    const auto cfg_path = tmp / "saved_split_keys.yaml";
+    save_config(cfg, cfg_path);
+    std::ifstream ifs(cfg_path);
+    const std::string saved((std::istreambuf_iterator<char>(ifs)),
+                            std::istreambuf_iterator<char>());
+    assert(saved.find("do-not-persist-secret") == std::string::npos);
+    assert(saved.find("flare_admin_api_key_env") != std::string::npos);
+  }
+
+  std::cout << "[PASS] 8. Split api_key / admin_api_key strict /admin/* routing, fallback, and config redaction\n";
+}
+
 }  // namespace
 
 int main() {
@@ -1940,6 +2168,7 @@ int main() {
   test_5_lora_extension(mock, tmp);
   test_6b_concurrent_tap_demand_churn(mock, tmp);
   test_6_and_7_server_tap_relay_and_pmi_invalidation(mock, tmp);
+  test_8_split_api_and_admin_keys(mock, tmp);
   mock.stop();
 
   std::filesystem::remove_all(tmp);

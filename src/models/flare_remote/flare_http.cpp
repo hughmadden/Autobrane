@@ -12,6 +12,7 @@
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace autobrane::flare {
 
@@ -103,7 +104,8 @@ int cancel_xferinfo_cb(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_o
   return 0;
 }
 
-curl_slist* build_common_headers(const FlareHttpConfig& cfg, const std::string& content_type,
+curl_slist* build_common_headers(const FlareHttpConfig& cfg, const std::string& url,
+                                 const std::string& content_type,
                                  const std::string& accept = {}) {
   curl_slist* hdrs = nullptr;
   hdrs = curl_slist_append(hdrs, "User-Agent: autobrane-flare/0.1");
@@ -114,8 +116,9 @@ curl_slist* build_common_headers(const FlareHttpConfig& cfg, const std::string& 
   if (!accept.empty()) {
     hdrs = curl_slist_append(hdrs, ("Accept: " + accept).c_str());
   }
-  if (!cfg.api_key.empty()) {
-    hdrs = curl_slist_append(hdrs, ("Authorization: Bearer " + cfg.api_key).c_str());
+  const std::string token = select_bearer_token(cfg, url);
+  if (!token.empty()) {
+    hdrs = curl_slist_append(hdrs, ("Authorization: Bearer " + token).c_str());
   }
   return hdrs;
 }
@@ -135,6 +138,43 @@ std::string normalize_base_url(std::string url) {
   url = trim_ascii(std::move(url));
   while (!url.empty() && url.back() == '/') url.pop_back();
   return url;
+}
+
+bool is_admin_endpoint_url(const FlareHttpConfig& cfg, const std::string& url) {
+  const std::string admin_base =
+      normalize_base_url(cfg.admin_url.empty() ? cfg.base_url : cfg.admin_url);
+  if (admin_base.empty()) return false;
+  if (url.size() <= admin_base.size() || url.compare(0, admin_base.size(), admin_base) != 0) {
+    return false;
+  }
+  if (url[admin_base.size()] != '/') return false;
+
+  std::string_view rest(url.data() + admin_base.size(), url.size() - admin_base.size());
+  const std::size_t qpos = rest.find_first_of("?#");
+  if (qpos != std::string_view::npos) rest = rest.substr(0, qpos);
+  if (!(rest == "/admin" || rest.rfind("/admin/", 0) == 0)) return false;
+
+  // Reject dot-segments or encoded dots to prevent path-traversal confusion (e.g. /admin/../v1/*).
+  std::size_t pos = 1;
+  while (pos < rest.size()) {
+    const std::size_t slash = rest.find('/', pos);
+    const std::string_view seg =
+        (slash == std::string_view::npos) ? rest.substr(pos) : rest.substr(pos, slash - pos);
+    if (seg == "." || seg == ".." || seg.find("%2e") != std::string_view::npos ||
+        seg.find("%2E") != std::string_view::npos) {
+      return false;
+    }
+    if (slash == std::string_view::npos) break;
+    pos = slash + 1;
+  }
+  return true;
+}
+
+std::string select_bearer_token(const FlareHttpConfig& cfg, const std::string& url) {
+  if (is_admin_endpoint_url(cfg, url)) {
+    return !cfg.admin_api_key.empty() ? cfg.admin_api_key : cfg.api_key;
+  }
+  return cfg.api_key;
 }
 
 std::string url_encode_segment(const std::string& segment) {
@@ -239,7 +279,7 @@ HttpResponse FlareHttpClient::request_ms(const std::string& method, const std::s
 
   HttpResponse resp;
   StringWriteCtx write_ctx{&resp.body, false, nullptr};
-  curl_slist* hdrs = build_common_headers(cfg, content_type);
+  curl_slist* hdrs = build_common_headers(cfg, url, content_type);
 
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
@@ -355,7 +395,7 @@ nlohmann::json FlareHttpClient::post_multipart_lora(
 
   HttpResponse resp;
   StringWriteCtx write_ctx{&resp.body, false, nullptr};
-  curl_slist* hdrs = build_common_headers(cfg, {});
+  curl_slist* hdrs = build_common_headers(cfg, url, {});
   curl_mime* mime = curl_mime_init(curl);
 
   auto add_text_part = [&](const char* field_name, const std::string& val) {
@@ -492,7 +532,7 @@ void FlareHttpClient::post_sse(const std::string& url, const nlohmann::json& pay
 
   const auto cfg = config();
   const std::string encoded = payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-  curl_slist* hdrs = build_common_headers(cfg, "application/json", "text/event-stream");
+  curl_slist* hdrs = build_common_headers(cfg, url, "application/json", "text/event-stream");
 
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
   curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
@@ -624,7 +664,7 @@ bool FlareHttpClient::get_framed_stream(
   };
 
   const auto cfg = config();
-  curl_slist* hdrs = build_common_headers(cfg, {}, "application/octet-stream");
+  curl_slist* hdrs = build_common_headers(cfg, url, {}, "application/octet-stream");
   curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
   curl_easy_setopt(easy, CURLOPT_HTTPHEADER, hdrs);
   curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);

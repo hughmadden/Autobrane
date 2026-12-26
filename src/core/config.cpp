@@ -163,6 +163,7 @@ AutobraneConfig build_default_config() {
     const char* env_flare_url = std::getenv("AUTOBRANE_FLARE_URL");
     const char* env_flare_admin_url = std::getenv("AUTOBRANE_FLARE_ADMIN_URL");
     const char* env_flare_key_env = std::getenv("AUTOBRANE_FLARE_API_KEY_ENV");
+    const char* env_flare_admin_key_env = std::getenv("AUTOBRANE_FLARE_ADMIN_API_KEY_ENV");
     const bool flare_env_set = (env_flare_url != nullptr && *env_flare_url != '\0');
 #if defined(AUTOBRANE_ENABLE_FLARE) && !defined(AUTOBRANE_ENABLE_DEEPSEEK)
     const bool use_flare_default = true;
@@ -180,6 +181,10 @@ AutobraneConfig build_default_config() {
       }
       m.extra["flare_api_key_env"] =
           (env_flare_key_env && *env_flare_key_env) ? std::string(env_flare_key_env) : "FLARE_API_KEY";
+      m.extra["flare_admin_api_key_env"] =
+          (env_flare_admin_key_env && *env_flare_admin_key_env)
+              ? std::string(env_flare_admin_key_env)
+              : "FLARE_ADMIN_API_KEY";
     }
     m.model_dir = first_existing({
         cfg.data_dir / "models/deepseek-v41-tier5",
